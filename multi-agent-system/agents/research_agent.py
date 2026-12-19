@@ -49,6 +49,27 @@ def _parse_sub_questions(raw: str, topic: str) -> list[str]:
     return questions[:5] or [topic]
 
 
+def _revision_note(state: AgentState) -> str:
+    """Critic feedback for the synthesizer on a revision round.
+
+    Empty on the first pass. On later passes it tells the
+    synthesizer exactly what the critic objected to, so the rewrite
+    fixes those issues instead of starting blind.
+    """
+    critique = state.get("critique") or {}
+    if critique.get("verdict") != "needs_revision":
+        return ""
+    issues = "\n".join(f"- {i}" for i in critique.get("issues", []))
+    return (
+        "\n\nA critic reviewed your previous draft and asked for a "
+        f"revision.\nIssues found:\n{issues}\n"
+        f"Revision instructions: {critique.get('revision_instructions', '')}\n"
+        "Rewrite the full report fixing every issue. Remove or soften "
+        "any claim the findings do not support, and cite every "
+        "factual claim inline like [1], [2]."
+    )
+
+
 class ResearchAgent:
     """Planner + researcher + synthesizer, sharing one LLM."""
 
@@ -77,9 +98,20 @@ class ResearchAgent:
 
     # -- Node 2: researcher ----------------------------------------------
     def researcher(self, state: AgentState) -> dict:
-        sources: list[Source] = []
-        seen_urls: set[str] = set()
-        for question in state.get("sub_questions", [state["topic"]]):
+        # First pass: search the planner's sub-questions.
+        # Revision pass (critic sent us back): keep the sources we
+        # already have and search only the critic's extra queries,
+        # so citation numbers [1], [2]... stay stable and grow.
+        critique = state.get("critique") or {}
+        extra_queries = critique.get("extra_queries", [])
+        if state.get("sources") and extra_queries:
+            sources = list(state["sources"])
+            questions = extra_queries
+        else:
+            sources = []
+            questions = state.get("sub_questions", [state["topic"]])
+        seen_urls: set[str] = {s["url"] for s in sources}
+        for question in questions:
             for hit in self.search_fn(question, 4):
                 url = hit.get("url", "")
                 if not url or url in seen_urls:
@@ -118,7 +150,8 @@ class ResearchAgent:
             "If findings are thin on a point, say so instead of guessing.",
             f"Topic: {state['topic']}\n\nSub-questions:\n"
             + "\n".join(f"- {q}" for q in state.get("sub_questions", []))
-            + f"\n\nFindings:\n{state.get('findings', '(no sources found)')}",
+            + f"\n\nFindings:\n{state.get('findings', '(no sources found)')}"
+            + _revision_note(state),
         )
         return {
             "report": report,

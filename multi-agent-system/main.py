@@ -21,13 +21,19 @@ def main() -> int:
     parser.add_argument(
         "-o", "--output", help="Also save the report to this markdown file"
     )
+    parser.add_argument(
+        "--max-revisions",
+        type=int,
+        default=None,
+        help="Max critic revision loops (default: env MAX_REVISIONS or 2)",
+    )
     args = parser.parse_args()
     topic = " ".join(args.topic)
 
     load_dotenv()  # read .env if present
 
     try:
-        graph = build_graph()
+        graph = build_graph(max_revisions=args.max_revisions)
     except RuntimeError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
@@ -46,7 +52,17 @@ def main() -> int:
             elif node == "researcher":
                 print(f"\nCollected {len(changes.get('sources', []))} sources.")
             elif node == "synthesizer":
-                print("Report ready.\n")
+                print("Report drafted, sending to critic...")
+            elif node == "critic":
+                critique = changes.get("critique", {})
+                print(
+                    f"Critic verdict: {critique.get('verdict')} "
+                    f"(score {critique.get('score')}/10)"
+                )
+                for issue in critique.get("issues", []):
+                    print(f"  - {issue}")
+                if critique.get("verdict") == "needs_revision":
+                    print("Looping back for another research round...\n")
 
     report = final_state.get("report", "(no report generated)")
     print(report)

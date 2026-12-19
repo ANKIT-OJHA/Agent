@@ -22,6 +22,16 @@ class Source(TypedDict):
     query: str  # the sub-question this source was found for
 
 
+class Critique(TypedDict):
+    """The critic agent's judgement on the report."""
+
+    verdict: str  # "approved" or "needs_revision"
+    score: int  # 0-10 quality score
+    issues: list[str]  # unsupported claims, missing citations, gaps
+    revision_instructions: str  # what the synthesizer must fix
+    extra_queries: list[str]  # extra searches for the next round
+
+
 class AgentState(TypedDict, total=False):
     """State shared by all agents in the system."""
 
@@ -37,6 +47,12 @@ class AgentState(TypedDict, total=False):
 
     # Written by the synthesizer node
     report: str
+
+    # Written by the critic node. `verdict` is what graph.py routes
+    # on; `revision_count` is the loop's safety brake (see graph.py).
+    critique: Critique
+    verdict: str  # "approved" or "needs_revision"
+    revision_count: int
 
     # Conversation / trace messages (LangGraph reducer appends instead
     # of overwriting, so every node can add its own note).
