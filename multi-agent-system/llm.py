@@ -63,6 +63,24 @@ def _detect_provider() -> str:
     )
 
 
+def describe_provider() -> tuple[str, str]:
+    """Return (provider, model) that get_llm() would use, without
+    constructing the model. For UIs/status displays. Raises the same
+    RuntimeError as get_llm() when nothing is configured."""
+    provider = _detect_provider()
+    if provider == "azure":
+        model = os.getenv("LLM_MODEL") or os.getenv(
+            "AZURE_OPENAI_DEPLOYMENT", "gpt-4o-mini"
+        )
+    elif provider == "openai":
+        model = os.getenv("LLM_MODEL") or os.getenv(
+            "OPENAI_MODEL", DEFAULT_MODELS["openai"]
+        )
+    else:
+        model = _model(provider)
+    return provider, model
+
+
 def get_llm(temperature: float = 0.2) -> BaseChatModel:
     """Return a chat model based on whichever provider is configured."""
     provider = _detect_provider()

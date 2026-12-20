@@ -38,6 +38,7 @@ and new nodes/edges in `graph.py`. Nothing else changes.
 
 ```
 multi-agent-system/
+├── app.py                   # Chat UI: streamlit run app.py
 ├── main.py                  # CLI: python main.py "your topic"
 ├── graph.py                 # wires agents into the LangGraph graph
 ├── state.py                 # shared state (TypedDict) all agents use
@@ -85,7 +86,17 @@ multi-agent-system/
    `NVIDIA_NIM_API_KEY=...`. That is the only edit you need — never
    commit `.env` (it is gitignored).
 
-4. Run it:
+4. Run it — two ways:
+
+   **Chat UI (recommended):** a ChatGPT-style page opens in your
+   browser. Type a topic in the chat box; the agents' steps show
+   live and the cited report appears as the bot's reply.
+
+   ```powershell
+   streamlit run app.py
+   ```
+
+   **CLI:** one topic per run, report printed in the terminal.
 
    ```powershell
    python main.py "How does retrieval-augmented generation work?"
