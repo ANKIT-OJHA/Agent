@@ -41,7 +41,7 @@ multi-agent-system/
 ├── main.py                  # CLI: python main.py "your topic"
 ├── graph.py                 # wires agents into the LangGraph graph
 ├── state.py                 # shared state (TypedDict) all agents use
-├── llm.py                   # Azure OpenAI / OpenAI factory from env vars
+├── llm.py                   # Google/Groq/NVIDIA/Azure/OpenAI factory from env
 ├── agents/
 │   ├── research_agent.py    # Agent #1: planner, researcher, synthesizer
 │   ├── critic_agent.py      # Agent #2: reviews report, verdict + loop
@@ -55,24 +55,58 @@ multi-agent-system/
 └── .env.example
 ```
 
-## How to run
+## How to run (VS Code, Windows)
 
-```bash
-cd multi-agent-system
-python -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
+1. Clone the repo and open the `multi-agent-system` folder in VS Code:
 
-cp .env.example .env             # then edit .env, add your key
-python main.py "How does retrieval-augmented generation work?"
-python main.py "LangGraph vs CrewAI" --output report.md
-```
+   ```powershell
+   git clone https://github.com/ANKIT-OJHA/Agent.git
+   cd Agent\multi-agent-system
+   code .
+   ```
+
+2. In the VS Code terminal (Terminal → New Terminal), create a virtual
+   environment and install dependencies:
+
+   ```powershell
+   python -m venv .venv
+   .venv\Scripts\activate
+   pip install -r requirements.txt
+   ```
+
+3. Copy the env template and paste your key(s) into `.env`:
+
+   ```powershell
+   copy .env.example .env
+   ```
+
+   Open `.env` in VS Code and fill in at least one free key:
+   `GOOGLE_API_KEY=...`, `GROQ_API_KEY=...` or
+   `NVIDIA_NIM_API_KEY=...`. That is the only edit you need — never
+   commit `.env` (it is gitignored).
+
+4. Run it:
+
+   ```powershell
+   python main.py "How does retrieval-augmented generation work?"
+   python main.py "LangGraph vs CrewAI" --output report.md
+   ```
+
+On macOS/Linux the same steps work with `source .venv/bin/activate`
+and `cp .env.example .env`.
 
 ### Keys you need
 
-- **LLM (one of the two):** Azure OpenAI (`AZURE_OPENAI_API_KEY` +
-  `AZURE_OPENAI_ENDPOINT` + deployment name) **or** OpenAI
-  (`OPENAI_API_KEY`). Azure is checked first.
+- **LLM (any one):** free — Google Gemini (`GOOGLE_API_KEY`), Groq
+  (`GROQ_API_KEY`), NVIDIA NIM (`NVIDIA_NIM_API_KEY`); or paid — Azure
+  OpenAI (`AZURE_OPENAI_API_KEY` + `AZURE_OPENAI_ENDPOINT`) or OpenAI
+  (`OPENAI_API_KEY`). If several keys are set, the first found wins:
+  google > groq > nvidia > azure > openai. Force one with
+  `LLM_PROVIDER=google|groq|nvidia|azure|openai` in `.env`, and
+  override the model with `LLM_MODEL=...`.
+  Default models: `gemini-2.5-flash` (Google),
+  `llama-3.3-70b-versatile` (Groq),
+  `meta/llama-3.3-70b-instruct` (NVIDIA), `gpt-4o-mini` (OpenAI/Azure).
 - **Search (optional):** `TAVILY_API_KEY` for better results. Without
   it, search uses DuckDuckGo — free, no key needed.
 
@@ -122,7 +156,8 @@ See `agents/README.md` for the agent contract and how to add one.
   LangGraph merges them. Agents stay decoupled and unit-testable.
 - **Injectable LLM/search:** `build_graph(llm=..., search_fn=...)`
   accepts fakes, so the graph can be tested without API keys or network.
-- **Provider-agnostic LLM:** Azure OpenAI and OpenAI behind one
-  `get_llm()` factory, selected purely by environment variables.
+- **Provider-agnostic LLM:** Google Gemini, Groq, NVIDIA NIM, Azure
+  OpenAI and OpenAI behind one `get_llm()` factory, selected purely by
+  environment variables (`LLM_PROVIDER` / `LLM_MODEL`).
 - **Free fallback search:** Tavily when a key exists, DuckDuckGo
   otherwise — the project runs with zero search cost.
