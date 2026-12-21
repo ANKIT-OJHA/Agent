@@ -20,8 +20,10 @@ google > groq > nvidia > azure > openai.
 from __future__ import annotations
 
 import os
+import re
 
 from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import HumanMessage, SystemMessage
 
 DEFAULT_MODELS = {
     "google": "gemini-2.5-flash",
@@ -31,6 +33,95 @@ DEFAULT_MODELS = {
 }
 
 NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
+
+
+def extract_text(content) -> str:
+    """Plain text from an LLM response's content, whatever its shape.
+
+    Some providers (newer Gemini via langchain-google-genai) return
+    content as a list of blocks instead of a string:
+        [{"type": "text", "text": "...", "extras": {"signature": ...}}]
+    str()-ing that list leaks the raw Python repr (signature and all)
+    into the report and breaks every JSON parser downstream. This
+    pulls out only the text parts.
+    """
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, (list, tuple)):
+        return "".join(extract_text(part) for part in content)
+    if isinstance(content, dict):
+        for key in ("text", "content", "value"):
+            value = content.get(key)
+            if isinstance(value, str):
+                return value
+            if isinstance(value, (list, tuple)):
+                return extract_text(value)
+        return ""  # e.g. a signature/metadata block: no text in it
+    text = getattr(content, "text", None)
+    if isinstance(text, str):
+        return text
+    inner = getattr(content, "content", None)
+    if inner is not None and inner is not content:
+        return extract_text(inner)
+    return str(content)
+
+
+def ask_llm(llm: BaseChatModel, system: str, user: str) -> str:
+    """One system+user round trip, returning clean plain text."""
+    response = llm.invoke(
+        [SystemMessage(content=system), HumanMessage(content=user)]
+    )
+    text = extract_text(getattr(response, "content", response))
+    if text.strip():
+        return text
+    # Newer LangChain messages also expose a .text property.
+    fallback = getattr(response, "text", "")
+    return fallback if isinstance(fallback, str) else extract_text(fallback)
+
+
+_GREETINGS = {
+    "hi", "hii", "hello", "hey", "namaste", "namaskar", "hola",
+    "good morning", "good afternoon", "good evening", "gm",
+    "kaise ho", "kaise hai", "kya haal hai", "how are you",
+    "who are you", "tum kaun ho", "aap kaun ho",
+}
+_THANKS = {"thanks", "thank you", "dhanyavaad", "dhanyawad", "shukriya", "thx"}
+_BYES = {"bye", "bye bye", "goodbye", "alvida", "see you", "good night"}
+
+
+def small_talk_reply(text: str) -> str | None:
+    """Conversational reply for greetings/small talk, else None.
+
+    "HI" is not a research topic: without this, the planner invents
+    sub-questions about the history of "hi" and searches for them.
+    Only short greeting-like messages match; real topics (even short
+    ones like "RAG kya hai?") return None and go to the agents.
+    """
+    normalized = re.sub(r"[^a-z0-9 ]+", " ", (text or "").lower())
+    normalized = re.sub(r"\s+", " ", normalized).strip()
+    if not normalized:
+        return None
+    words = normalized.split()
+    if normalized in _THANKS:
+        return (
+            "Dhanyavaad! 🙏 Aur koi topic research karna ho to likh "
+            "dijiye — main sources ke saath report bana dunga."
+        )
+    if normalized in _BYES:
+        return "Alvida! 👋 Jab research chahiye ho, aa jaiyega."
+    if normalized in _GREETINGS or (
+        len(words) <= 4 and words[0] in {"hi", "hello", "hey", "namaste"}
+    ):
+        return (
+            "Namaste! 🙏 Main aapka multi-agent research assistant hoon. "
+            "Koi topic ya sawaal dijiye — jaise \"LangGraph vs CrewAI\", "
+            "\"How does RAG work?\" ya \"kids YouTube channel ke liye "
+            "video topics\" — main web research karke sources ke saath "
+            "report bana dunga."
+        )
+    return None
 
 
 def _model(provider: str) -> str:

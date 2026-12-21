@@ -11,13 +11,26 @@ Both backends return the same shape:
 from __future__ import annotations
 
 import os
+import re
+
+
+def _clean_query(query: str) -> str:
+    """One clean search string: no repr garbage, no runaway length."""
+    query = re.sub(r"\s+", " ", str(query or "")).strip()
+    query = query.strip("[]{}\"'")
+    return query[:200].strip()
 
 
 def search_web(query: str, max_results: int = 4) -> list[dict]:
     """Search the web and return a list of {title, url, snippet} dicts."""
+    query = _clean_query(query)
+    if not query:
+        return []
     if os.getenv("TAVILY_API_KEY"):
-        return _search_tavily(query, max_results)
-    return _search_duckduckgo(query, max_results)
+        results = _search_tavily(query, max_results)
+    else:
+        results = _search_duckduckgo(query, max_results)
+    return [r for r in results if r.get("url") and r.get("title")]
 
 
 def _search_tavily(query: str, max_results: int) -> list[dict]:
@@ -36,15 +49,22 @@ def _search_tavily(query: str, max_results: int) -> list[dict]:
 
 
 def _search_duckduckgo(query: str, max_results: int) -> list[dict]:
-    from duckduckgo_search import DDGS
+    try:
+        from ddgs import DDGS  # package renamed from duckduckgo-search
+    except ImportError:
+        from duckduckgo_search import DDGS
 
     with DDGS() as ddgs:
-        results = ddgs.text(query, max_results=max_results)
+        try:
+            # India-English results suit this project's topics.
+            results = ddgs.text(query, region="in-en", max_results=max_results)
+        except TypeError:
+            results = ddgs.text(query, max_results=max_results)
     return [
         {
             "title": item.get("title", ""),
-            "url": item.get("href", ""),
-            "snippet": item.get("body", ""),
+            "url": item.get("href", "") or item.get("url", ""),
+            "snippet": item.get("body", "") or item.get("snippet", ""),
         }
-        for item in results
+        for item in (results or [])
     ]

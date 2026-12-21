@@ -22,7 +22,7 @@ from dotenv import load_dotenv
 load_dotenv()  # read .env if present, before llm.py checks env vars
 
 from graph import build_graph  # noqa: E402
-from llm import describe_provider  # noqa: E402
+from llm import describe_provider, small_talk_reply  # noqa: E402
 
 st.set_page_config(
     page_title="Multi-Agent Research Assistant",
@@ -157,7 +157,14 @@ if prompt:
         st.markdown(prompt)
 
     with st.chat_message("assistant"):
-        if provider is None:
+        greeting = small_talk_reply(prompt)
+        if greeting:
+            # "HI" etc. is conversation, not a research topic.
+            st.markdown(greeting)
+            st.session_state.messages.append(
+                {"role": "assistant", "content": greeting}
+            )
+        elif provider is None:
             reply = (
                 "⚠️ Pehle `.env` mein ek API key daaliye "
                 "(GOOGLE_API_KEY / GROQ_API_KEY / NVIDIA_NIM_API_KEY), "
