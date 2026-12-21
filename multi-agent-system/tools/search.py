@@ -38,12 +38,20 @@ def search_web(query: str, max_results: int = 4) -> list[dict]:
             results = _search_duckduckgo(query, max_results)
     except Exception:
         results = []
+    results = [r for r in results if _valid_url(r.get("url", "")) and r.get("title")]
     if not results:
         try:
             results = _search_duckduckgo_lite(query, max_results)
         except Exception:
             results = []
-    return [r for r in results if r.get("url") and r.get("title")]
+    return [r for r in results if _valid_url(r.get("url", "")) and r.get("title")]
+
+
+def _valid_url(url: str) -> bool:
+    """Real http(s) URL only — drops '/go/v1/...' redirect junk that
+    some search backends return instead of the target page."""
+    parsed = urllib.parse.urlparse(str(url or ""))
+    return parsed.scheme in ("http", "https") and "." in parsed.netloc
 
 
 def _search_tavily(query: str, max_results: int) -> list[dict]:
