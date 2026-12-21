@@ -21,7 +21,7 @@ from dotenv import load_dotenv
 
 load_dotenv()  # read .env if present, before llm.py checks env vars
 
-from graph import build_graph  # noqa: E402
+from personal_graph import build_personal_graph as build_graph  # noqa: E402
 from llm import describe_provider, small_talk_reply  # noqa: E402
 
 st.set_page_config(
@@ -33,7 +33,7 @@ st.set_page_config(
 # ---------------------------------------------------------------- sidebar
 with st.sidebar:
     st.title("🤖 Multi-Agent System")
-    st.caption("Research Agent + Critic Agent, powered by LangGraph")
+    st.caption("Personal Agent: Orchestrator + Workers + Verifier + Credibility + Judge")
 
     try:
         provider, model = describe_provider()
@@ -64,11 +64,10 @@ with st.sidebar:
     st.divider()
     st.markdown(
         "**Kaise kaam karta hai?**\n"
-        "1. **Planner** — topic ko sub-questions mein todta hai\n"
-        "2. **Researcher** — web search karke sources laata hai\n"
-        "3. **Synthesizer** — cited report likhta hai\n"
-        "4. **Critic** — report check karta hai; kamzori mili to "
-        "dobara research ka loop chalta hai"
+        "1. **Orchestrator** — task todta hai, workers ko kaam baantta hai, evals likhta hai\n"
+        "2. **Workers** — X/YouTube/Instagram/web par research, topic pick, script draft\n"
+        "3. **Verifier + Credibility** — script aur facts/sources check\n"
+        "4. **Judge** — evals par score; kam score to dobara likhne ka loop"
     )
 
 # ------------------------------------------------------------------- chat
@@ -121,7 +120,28 @@ def run_agents(topic: str) -> dict:
         ):
             for node, changes in update.items():
                 final_state.update(changes)
-                if node == "planner":
+                if node == "orchestrator":
+                    st.write("🧭 **Orchestrator** ne kaam baanta:")
+                    for t in changes.get("tasks", []):
+                        st.write(f"- {t.get('worker')}: {t.get('instruction','')}")
+                    st.write("📏 **Evals:** " + "; ".join(changes.get("eval_criteria", [])))
+                elif node == "platform_research":
+                    st.write(f"🔎 **Platform research**: {len(changes.get('sources', []))} sources (X/YouTube/Instagram/web/news)")
+                elif node == "topic_picker":
+                    st.write(f"🎯 **Topic picked:** {changes.get('picked_topic','')}")
+                elif node == "script_writer":
+                    st.write("✍️ **Script writer** ne draft likha...")
+                elif node == "verifier":
+                    st.write(f"✅ **Verifier:** {changes.get('verification', {})}")
+                elif node == "credibility":
+                    c = changes.get("credibility", {})
+                    st.write(f"🔍 **Credibility:** {c.get('score')}/10, platforms {c.get('platforms')}")
+                elif node == "judge":
+                    j = changes.get("judgement", {})
+                    st.write(f"⚖️ **Judge:** {j.get('verdict')} (avg {j.get('average')}/10)")
+                    if j.get("verdict") == "needs_revision":
+                        st.write("↩️ Judge ne dobara likhne ko bheja...")
+                elif node == "planner":
                     questions = changes.get("sub_questions", [])
                     st.write("🧭 **Planner** ne sub-questions banaye:")
                     for question in questions:
@@ -188,7 +208,7 @@ if prompt:
                                 f"**[{i}]** [{source.get('title', 'Untitled')}]"
                                 f"({source.get('url', '')})"
                             )
-                critique = final_state.get("critique")
+                critique = final_state.get("critique") or ({"verdict": final_state.get("judgement", {}).get("verdict"), "score": final_state.get("judgement", {}).get("average")} if final_state.get("judgement") else None)
                 if critique:
                     st.caption(
                         f"🧐 Critic verdict: **{critique.get('verdict')}** "
