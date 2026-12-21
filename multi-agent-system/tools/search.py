@@ -10,8 +10,11 @@ Both backends return the same shape:
 
 from __future__ import annotations
 
+import html as html_lib
 import os
 import re
+import urllib.parse
+import urllib.request
 
 
 def _clean_query(query: str) -> str:
@@ -26,10 +29,20 @@ def search_web(query: str, max_results: int = 4) -> list[dict]:
     query = _clean_query(query)
     if not query:
         return []
-    if os.getenv("TAVILY_API_KEY"):
-        results = _search_tavily(query, max_results)
-    else:
-        results = _search_duckduckgo(query, max_results)
+    # Search must never crash the pipeline: a timeout/blocked backend
+    # returns [] and the critic then asks for a revision instead.
+    try:
+        if os.getenv("TAVILY_API_KEY"):
+            results = _search_tavily(query, max_results)
+        else:
+            results = _search_duckduckgo(query, max_results)
+    except Exception:
+        results = []
+    if not results:
+        try:
+            results = _search_duckduckgo_lite(query, max_results)
+        except Exception:
+            results = []
     return [r for r in results if r.get("url") and r.get("title")]
 
 
@@ -68,3 +81,44 @@ def _search_duckduckgo(query: str, max_results: int) -> list[dict]:
         }
         for item in (results or [])
     ]
+
+
+def _search_duckduckgo_lite(query: str, max_results: int) -> list[dict]:
+    """No-key fallback via DuckDuckGo's Lite HTML page (stdlib only).
+
+    The ddgs library aggregates several engines and can time out or
+    return nothing depending on network/IP; Lite is one plain page.
+    """
+    url = "https://lite.duckduckgo.com/lite/?q=" + urllib.parse.quote_plus(query)
+    request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    page = urllib.request.urlopen(request, timeout=20).read().decode(
+        "utf-8", "ignore"
+    )
+    links = re.findall(
+        r'<a[^>]+href="([^"]+)"[^>]*class=.result-link.[^>]*>(.*?)</a>',
+        page,
+        re.DOTALL,
+    )
+    snippets = re.findall(
+        r"class=.result-snippet.>(.*?)</td>", page, re.DOTALL
+    )
+
+    def clean(fragment: str) -> str:
+        text = re.sub(r"<[^>]+>", " ", fragment)
+        return re.sub(r"\s+", " ", html_lib.unescape(text)).strip()
+
+    results = []
+    for index, (href, title) in enumerate(links[:max_results]):
+        href = html_lib.unescape(href)
+        parsed = urllib.parse.urlparse(
+            href if href.startswith("http") else "https:" + href
+        )
+        target = urllib.parse.parse_qs(parsed.query).get("uddg", [""])[0]
+        results.append(
+            {
+                "title": clean(title),
+                "url": target or href,
+                "snippet": clean(snippets[index]) if index < len(snippets) else "",
+            }
+        )
+    return results
