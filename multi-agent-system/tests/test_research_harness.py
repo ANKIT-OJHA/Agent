@@ -70,6 +70,13 @@ def test_greeting_and_injection():
         out = run_research(t, llm=MockLLM(), search_fn=mixed)
         assert out["route"] == "clarify" and not out["sources"], t
 
+def test_hinglish_greeting_no_research_no_scores():
+    for t in ["kya hal chal hia", "kaise ho", "namaste", "salaam bhai"]:
+        out = run_research(t, llm=MockLLM(), search_fn=mixed)
+        assert out["route"] == "clarify" and not out["sources"], t
+        assert not out.get("credibility") and not out.get("judgement"), t
+        assert "kaise hain" in out["analysis_and_script_draft"], t
+
 def test_direct_route():
     out = run_research("RAG kya hai?", llm=MockLLM(), search_fn=mixed)
     assert out["route"] == "direct" and out["verdict"] == "approved"

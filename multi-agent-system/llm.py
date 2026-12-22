@@ -105,20 +105,65 @@ _GREETINGS = {
 _THANKS = {"thanks", "thank you", "dhanyavaad", "dhanyawad", "shukriya", "thx"}
 _BYES = {"bye", "bye bye", "goodbye", "alvida", "see you", "good night"}
 
+# Hinglish greetings are typed many ways ("kya hal chal hia", "kese ho",
+# "salaam bhai"). Canonicalise common spelling variants/typos, drop
+# address/filler words, then match — but ONLY when every remaining word
+# is greeting vocabulary, so "namaste, kids channel ke liye topic chahiye"
+# (a real task with a greeting in front) still goes to the agents.
+_WORD_CANON = {
+    "hal": "haal", "haal": "haal", "chaal": "chaal", "chal": "chaal",
+    "hia": "hai", "he": "hai", "hain": "hai", "hai": "hai", "ho": "ho",
+    "kia": "kya", "kya": "kya", "kese": "kaise", "kaisey": "kaise",
+    "kaise": "kaise", "salaam": "salam", "salam": "salam",
+    "assalam": "salam", "assalaam": "salam", "walaikum": "salam",
+    "namastey": "namaste", "namaskar": "namaste", "namaste": "namaste",
+    "helo": "hello", "hlo": "hello", "helloo": "hello",
+    "hii": "hi", "hiii": "hi", "heyy": "hey",
+    "subah": "morning", "shaam": "evening",
+}
+_GREETING_FILLER = {
+    "bhai", "yaar", "yar", "sir", "madam", "ji", "aap", "tum", "tu",
+    "dost", "bro", "boss", "please", "plz", "batao", "bataiye", "sab",
+    "theek", "thik", "badia", "badhiya", "accha", "acha",
+}
+_HOW_ARE_YOU = {
+    "kaise ho", "kaise hai", "kya haal hai", "kya haal chaal hai",
+    "haal chaal", "haal chaal hai", "kya haal", "how are you",
+    "how r you", "how are u", "kaise ho hai", "salam kaise ho",
+    "namaste kaise ho", "hi kaise ho", "hello kaise ho",
+    "salam kya haal hai", "namaste kya haal hai",
+    "salam kya haal chaal hai", "namaste kya haal chaal hai",
+}
+_GREETING_WORDS = {
+    "hi", "hello", "hey", "namaste", "salam", "hola", "gm",
+    "good", "morning", "afternoon", "evening", "night",
+    "kaise", "ho", "hai", "kya", "haal", "chaal",
+    "how", "are", "you", "r", "u", "who", "kaun",
+}
+
+
+def _canonical_greeting(normalized: str) -> str:
+    words = [_WORD_CANON.get(w, w) for w in normalized.split()]
+    words = [w for w in words if w not in _GREETING_FILLER]
+    # Collapse consecutive repeats: "salam salam", "hi hi".
+    deduped = [w for i, w in enumerate(words) if i == 0 or w != words[i - 1]]
+    return " ".join(deduped)
+
 
 def small_talk_reply(text: str) -> str | None:
     """Conversational reply for greetings/small talk, else None.
 
-    "HI" is not a research topic: without this, the planner invents
-    sub-questions about the history of "hi" and searches for them.
-    Only short greeting-like messages match; real topics (even short
-    ones like "RAG kya hai?") return None and go to the agents.
+    "HI" / "kya hal chal hia" is not a research topic: without this,
+    the planner invents sub-questions about it, searches, and the
+    credibility/judge agents score a greeting. Only messages made
+    entirely of greeting words match; real topics (even short ones
+    like "RAG kya hai?", or a greeting followed by a task) return
+    None and go to the agents.
     """
     normalized = re.sub(r"[^a-z0-9 ]+", " ", (text or "").lower())
     normalized = re.sub(r"\s+", " ", normalized).strip()
     if not normalized:
         return None
-    words = normalized.split()
     if normalized in _THANKS:
         return (
             "Dhanyavaad! 🙏 Aur koi topic research karna ho to likh "
@@ -126,17 +171,29 @@ def small_talk_reply(text: str) -> str | None:
         )
     if normalized in _BYES:
         return "Alvida! 👋 Jab research chahiye ho, aa jaiyega."
-    if normalized in _GREETINGS or (
-        len(words) <= 4 and words[0] in {"hi", "hello", "hey", "namaste"}
-    ):
+    canon = _canonical_greeting(normalized)
+    canon_words = canon.split()
+    is_greeting = bool(canon_words) and len(canon_words) <= 6 and (
+        canon in _GREETINGS
+        or canon in _HOW_ARE_YOU
+        or all(w in _GREETING_WORDS for w in canon_words)
+    )
+    if not is_greeting:
+        return None
+    if canon in _HOW_ARE_YOU or "kaise" in canon_words or "haal" in canon_words:
         return (
-            "Namaste! 🙏 Main aapka multi-agent research assistant hoon. "
-            "Koi topic ya sawaal dijiye — jaise \"LangGraph vs CrewAI\", "
-            "\"How does RAG work?\" ya \"kids YouTube channel ke liye "
-            "video topics\" — main web research karke sources ke saath "
-            "report bana dunga."
+            "Salaam/Namaste! 🙏 Main theek hoon, dhanyavaad. "
+            "Aap kaise hain? Koi topic ya sawaal ho to likh dijiye — "
+            "main research karke sources ke saath jawab dunga."
         )
-    return None
+    return (
+        "Namaste! 🙏 Main theek hoon, aap kaise hain? "
+        "Main aapka multi-agent research assistant hoon. "
+        "Koi topic ya sawaal dijiye — jaise \"LangGraph vs CrewAI\", "
+        "\"How does RAG work?\" ya \"kids YouTube channel ke liye "
+        "video topics\" — main web research karke sources ke saath "
+        "report bana dunga."
+    )
 
 
 _KNOWN_SHORT = {
