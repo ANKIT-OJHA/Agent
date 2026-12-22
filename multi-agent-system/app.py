@@ -32,7 +32,8 @@ from dotenv import load_dotenv
 
 load_dotenv()  # read .env if present, before llm.py checks env vars
 
-from llm import classify_intent, describe_provider, user_facing_error  # noqa: E402
+from agents.registry import default_registry  # noqa: E402
+from llm import describe_provider, route_request, user_facing_error  # noqa: E402
 from personal_graph import PersonalAgent  # noqa: E402
 from ui_format import format_result  # noqa: E402
 
@@ -136,9 +137,10 @@ if prompt:
         st.markdown(prompt)
 
     with st.chat_message("assistant"):
-        offline = classify_intent(prompt, llm=None) if provider is None else None
-        if offline and offline["intent"] in ("greeting", "capability",
-                                             "clarify", "injection"):
+        offline = route_request(prompt, default_registry(),
+                                llm=None) if provider is None else None
+        if offline and (offline["action"] == "ask"
+                        or offline["agents"] == ["supervisor"]):
             # No key: clean reply only, no machinery.
             st.markdown(offline["reply"])
             st.session_state.messages.append(

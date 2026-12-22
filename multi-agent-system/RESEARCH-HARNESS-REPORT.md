@@ -20,24 +20,20 @@ Ye harness teeno ko code-level par rokta hai, prompt-level par nahi.
 ```
 topic (string)
   |
-[1] INTENT     classify_intent() — LLM intent classifier (primary
-  |  ROUTER      router). Categories: greeting | capability | clarify
-  |            | direct_question | research_task | injection.
-  |            Structured JSON {intent, confidence, reason, reply};
-  |            confidence < 0.55 ya JSON kharab -> clarify (user se
-  |            poochho, guess karke research nahi).
-  |            Ankit ki correction: intent LLM judge karega, word
-  |            list nahi — "helllo ji", "kya hal chal hia" koi list
-  |            cover nahi kar sakti. Deterministic code sirf empty +
-  |            obvious injection/secret pre-check (safety model call
-  |            par depend nahi). Word lists = OFFLINE fallback only,
-  |            source="fallback_wordlist" label ke saath.
-  |            "hi, what's your capability" / "tum kya kar sakte ho"
-  |            -> capability: canned truthful jawab (LLM ki invented
-  |            abilities nahi), research bilkul nahi.
-[2] ROUTE      greeting/capability/clarify/injection -> reply, END.
-  |            direct_question -> direct (sasta, single agent).
-  |            research_task -> planner. Greeting+task = task.
+[1] SUPERVISOR route_request() — routing BY AGENT DESCRIPTION
+  |  (registry) (Ankit: "agents me description hote hai, jab kuch
+  |            bhi pucha jayega to wo agent ke description pe route
+  |            hoga, jaise tumhara system prompt hai"). Har agent ka
+  |            AgentCard (agents/registry.py): name, description,
+  |            capabilities, inputs/outputs, requires/produces.
+  |            Supervisor ka system prompt inhi descriptions se
+  |            generate hota hai; LLM plan deta hai — ordered agents
+  |            jinki description request se match kare. Koi intent
+  |            category nahi, koi specific example nahi.
+[2] DISPATCH   plan=[supervisor]/[direct_answer] -> supervisor khud
+  |            handle, END. Unclear/gibberish -> ask once (interrupt).
+  |            Baaki plan_queue order mein execute hota hai; har
+  |            agent node registry se banta hai.
 [3] PLANNER    LLM -> {search_query (English, subject only),
   |            sub_questions[3-5]}. JSON kharab ho to deterministic
   |            fallback templates. Planner kabhi crash nahi karta.
@@ -264,13 +260,22 @@ liye nahi hai to nahi bhejna — wahi supervisor handle kare."
   - greeting/capability/direct_question/injection -> supervisor
     KHUD handle karta hai, `delegated=False`, koi worker/search/
     script/judge nahi chalta.
-  - clarify / low-confidence / weird -> delegate NAHI, guess NAHI.
-    `ask_user` node LangGraph `interrupt()` se graph ko
-    checkpoint/thread par rokta hai, user se poochhta hai;
-    `Command(resume=answer)` wahi se resume, supervisor clarified
-    topic dobara judge karta hai. Max 2 clarification rounds, phir
-    supervisor khud band karta hai.
-  - Sirf `research_task` confidence >= 0.55 par delegate hota hai
+  - clarify / low-confidence / weird -> `ask_user` node LangGraph
+    `interrupt()` se graph ko checkpoint/thread par rokta hai.
+    Clarify AT MOST ONCE, aur sawaal specific hota hai (understood
+    part reflect karta hai, generic 'Samajh nahi aaya' template
+    kabhi repeat nahi). User restate kare to best interpretation
+    par aage badhta hai — Ankit clarify-loop defect
+    ('kids ke liye you tube chanel banao' -> generic clarify,
+    'Kids chanel ke liye ache topic btao' -> wahi clarify) yahi
+    fix karta hai. Classifier prompt mein Hinglish few-shot hain
+    (chanel/btao/banao typos = clear request), structured JSON mein
+    `understood`/`best_intent`/`account_creation` bhi aata hai.
+  - `research_task` confidence >= 0.55 par, YA plausible research
+    (best interpretation research + real topic words) confidence
+    >= 0.35 par delegate hota hai. 'channel banao' par topics/
+    script/plan milta hai + honest note ki account khud create/
+    upload nahi kar sakte.
     (orchestrator plan -> workers -> verifier/credibility/judge).
     Orchestrator ab classify nahi karta, sirf delegated task plan
     karta hai (`OrchestratorAgent.plan`).
@@ -414,3 +419,59 @@ reset, ambiguous ask, no-script ask+pending, sqlite restart,
 weak-source flag, capability. Poori suite 9 files pass. Imaandari:
 live LLM call nahi hua (key nahi), mock classifier context-aware
 hai; asli LLM par followup routing prompt par nirbhar hai.
+
+
+### Registry routing redesign (2026-12-22, Ankit)
+Ankit ki correction: routing intent categories / specific prompts se
+nahi hogi — "agents me description hote hai, jab kuch bhi pucha
+jayega to wo agent ke description pe route hoga, jaise tumhara system
+prompt hai, agents tools aur different description diya gaya hai
+tumhe, same usi tarah ka."
+
+Design:
+- `agents/registry.py`: `AgentCard` (name, description, capabilities,
+  inputs, outputs, requires, produces, limitations, handler) +
+  `AgentRegistry` (register/bind/describe_for_prompt/capability_reply).
+  Built-in agents: supervisor, direct_answer, orchestrator, research,
+  topic_picker, script_writer, review, judge, video.
+- Supervisor system prompt registry se generate hota hai (tools-list
+  style) + general principles (any language/typos, subject+output,
+  clarify sirf gibberish/no-subject, requires respect karo, prior
+  work reuse karo, naya subject reset). Koi domain example, koi user
+  phrasing, koi category list prompt mein nahi.
+- LLM plan deta hai: {action, agents[], confidence, understood,
+  uses_prior_work, asks_capabilities, show_existing_work,
+  account_creation, reply}. Code validate karta hai: sirf registered
+  agents, plausible-confidence par clear request proceed (clarify
+  loop nahi), clarify at most once, empty/injection deterministic
+  guardrail, word lists sirf labelled offline fallback.
+- Gates code mein (card requires se): prior work na ho to ask +
+  pending_agents yaad; video sirf review-approved script se (approval
+  na ho to review+judge pehle insert); revised script dobara
+  review+judge. Judge needs_revision par writer->review->judge queue
+  mein dobara, video se pehle; unapproved par video queue se hat-ta.
+- Graph dispatch: dono graphs (personal_graph, research_harness) ke
+  nodes registry cards se bante hain; dispatch plan_queue order mein
+  chalata hai. Naya agent = card+handler register; supervisor prompt,
+  graph node, capability jawab — teeno mein khud aa jata hai, routing
+  code change zero. Capability jawab bhi descriptions se generate
+  hota hai, model abilities invent nahi kar sakta.
+- `intent` field ab sirf plan se derived reporting label hai
+  (derive_intent_label), routing us par kabhi depend nahi karti.
+- Ek asli bug is redesign mein pakda: router prompt lamba hai
+  (saari descriptions), purana prompt-truncation use kaat deta tha —
+  judge/video descriptions gayab ho jati. Router call ke liye system
+  prompt truncation band/budget bada kiya, test assert karta hai ki
+  bheje gaye prompt mein har description poori gayi.
+
+Tests: `tests/test_registry_routing.py` (5) — prompt = registry
+descriptions, categories prompt mein nahi; diverse requests
+(greeting/capability/direct/research/gibberish) description-match se
+route; follow-up video/review stored script reuse (research/script
+dobara nahi); naya `poet` agent sirf register karke route+execute+
+capability mein aaya, bina registration route nahi hua; video gate
+(no script -> ask+pending, topic milte hi pending video complete).
+Saari 11 suites pass. Imaandari: live LLM call nahi hua (key nahi);
+mock supervisor prompt mein description phrase dhoondh kar agent
+chunta hai — asli LLM ka description-match prompt par nirbhar hai,
+pull karke khud test karna hoga.

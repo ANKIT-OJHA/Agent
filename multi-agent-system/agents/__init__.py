@@ -1,20 +1,16 @@
-"""Agent registry.
+"""Agents package.
 
-Each agent is a class whose methods are LangGraph nodes
-(state in -> partial state update out). Register new agents here
-and wire their nodes in graph.py.
+Routing is by DESCRIPTION: agents/registry.py holds an AgentCard
+(name, description, capabilities, inputs/outputs, requirements) for
+every agent; the supervisor LLM reads those descriptions in its
+system prompt and returns a plan of agents. Registering a new card
+(+ handler) is all it takes for it to be routed to and executed.
 
-Current agents:
-    research  -> agents/research_agent.py   (planner, researcher, synthesizer)
-    critic    -> agents/critic_agent.py     (reviews report, verdict + loop)
-
-Planned agents (see agents/README.md):
-    writer    -> turns a report into a polished article / post
-    coder     -> writes and runs code to analyse data found by research
-    supervisor-> LLM router that picks the next agent dynamically
+Legacy research/critic agents (graph.py) are kept below.
 """
 
 from agents.critic_agent import CriticAgent
+from agents.registry import AgentCard, AgentRegistry, default_registry
 from agents.research_agent import ResearchAgent
 
 # name -> agent class. graph.py builds the agents it needs from here.
@@ -23,4 +19,5 @@ AGENT_REGISTRY = {
     CriticAgent.name: CriticAgent,
 }
 
-__all__ = ["AGENT_REGISTRY", "CriticAgent", "ResearchAgent"]
+__all__ = ["AGENT_REGISTRY", "AgentCard", "AgentRegistry",
+           "default_registry", "CriticAgent", "ResearchAgent"]

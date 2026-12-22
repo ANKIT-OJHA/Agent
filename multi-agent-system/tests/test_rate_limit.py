@@ -1,4 +1,4 @@
-"""Groq 429 / TPM tests: retry+backoff, caps, classifier model,
+"""Groq 429 / TPM tests: retry+backoff, caps, router model,
 prompt truncation, clean user message. No network, no real sleep."""
 import os
 import sys
@@ -8,7 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import llm as llm_mod
 from llm import (MAX_TOKENS_BY_CALL, RateLimitExhausted, ask_llm,
-                 classifier_model_name, truncate_middle,
+                 router_model_name, truncate_middle,
                  user_facing_error, _is_rate_limit,
                  _provider_wait_seconds)
 
@@ -56,15 +56,15 @@ def test_429_then_success_retries_with_wait_and_cap():
     llm_mod.random.uniform = lambda a, b: 0.0
     try:
         flaky = FlakyLLM(failures=2)
-        out = ask_llm(flaky, "system", "hello", call_type="classifier")
+        out = ask_llm(flaky, "system", "hello", call_type="router")
     finally:
         llm_mod.time.sleep, llm_mod.random.uniform = orig_sleep, orig_uniform
     assert out == "ok jawab" and flaky.calls == 3
     # Provider said 0.765s; backoff floor is 2s then 4s (jitter=0 here).
     assert waits == [2.0, 4.0], waits
     # Classifier output cap bound on every attempt.
-    assert flaky.bound_caps == [{"max_tokens": 200}] * 1 or \
-        flaky.bound_caps[0] == {"max_tokens": MAX_TOKENS_BY_CALL["classifier"]}
+    assert flaky.bound_caps == [{"max_tokens": 400}] * 1 or \
+        flaky.bound_caps[0] == {"max_tokens": MAX_TOKENS_BY_CALL["router"]}
 
 
 def test_429_exhausted_clean_message_no_raw_dump():
@@ -124,18 +124,18 @@ def test_prompt_truncated_to_budget():
     assert truncate_middle("short", 100) == "short"
 
 
-def test_classifier_model_default_and_env():
+def test_router_model_default_and_env():
     os.environ.pop("GROQ_CLASSIFIER_MODEL", None)
-    assert classifier_model_name() == "openai/gpt-oss-20b"
+    assert router_model_name() == "openai/gpt-oss-20b"
     os.environ["GROQ_CLASSIFIER_MODEL"] = "custom-small"
     try:
-        assert classifier_model_name() == "custom-small"
+        assert router_model_name() == "custom-small"
     finally:
         del os.environ["GROQ_CLASSIFIER_MODEL"]
 
 
-def test_groq_classifier_llm_uses_20b_and_cap():
-    """get_classifier_llm on Groq builds 20b + max_tokens=200,
+def test_groq_router_llm_uses_20b_and_cap():
+    """get_router_llm on Groq builds 20b + max_tokens=router cap,
     without network (fake langchain_groq module)."""
     made = {}
 
@@ -151,11 +151,11 @@ def test_groq_classifier_llm_uses_20b_and_cap():
            ("LLM_PROVIDER", "GROQ_API_KEY", "GROQ_CLASSIFIER_MODEL")}
     os.environ.update(LLM_PROVIDER="groq", GROQ_API_KEY="test-key")
     os.environ.pop("GROQ_CLASSIFIER_MODEL", None)
-    llm_mod._classifier_cache.clear()
+    llm_mod._router_cache.clear()
     try:
-        llm_mod.get_classifier_llm()
+        llm_mod.get_router_llm()
     finally:
-        llm_mod._classifier_cache.clear()
+        llm_mod._router_cache.clear()
         if saved is not None:
             sys.modules["langchain_groq"] = saved
         else:
@@ -166,7 +166,7 @@ def test_groq_classifier_llm_uses_20b_and_cap():
             else:
                 os.environ[k] = v
     assert made == {"model": "openai/gpt-oss-20b", "temperature": 0,
-                    "max_tokens": 200}, made
+                    "max_tokens": 400}, made
 
 
 def test_worker_snippets_and_sources_capped():

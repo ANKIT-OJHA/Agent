@@ -13,7 +13,7 @@ Rules:
 """
 from __future__ import annotations
 
-CLEAN_INTENTS = {"greeting", "capability", "direct_question",
+CLEAN_LABELS = {"greeting", "capability", "direct_question",
                  "clarify", "injection", "followup_show"}
 
 
@@ -47,7 +47,7 @@ def is_clean_reply(state: dict) -> bool:
         return True
     if state.get("handled_by") == "supervisor" and not state.get("delegated"):
         return True
-    if state.get("intent") in CLEAN_INTENTS:
+    if state.get("intent") in CLEAN_LABELS:
         return True
     if state.get("task_type") in ("clarification", "direct_answer"):
         return True
@@ -71,8 +71,9 @@ def format_result(state: dict) -> dict:
                  or state.get("report") or "(koi jawab nahi bana)")
         return {"reply": reply, "sources": [], "details": None,
                 "clean": True, "video": None, "context": context}
-    reply = (state.get("reply") if str(state.get("route", ""))
-             .startswith("followup") and state.get("reply")
+    reply = (state.get("reply") if state.get("reply") and (
+                 str(state.get("task_type", "")).startswith("followup")
+                 or state.get("last_action") == "video")
              else state.get("report") or state.get("reply")
              or state.get("draft") or state.get("question_for_user")
              or "(koi jawab nahi bana)")
@@ -86,9 +87,9 @@ def format_result(state: dict) -> dict:
     decision = state.get("supervisor_decision") or {}
     if decision:
         details.append(
-            f"🧭 Supervisor: {decision.get('intent')} "
-            f"(conf {decision.get('confidence')}) -> "
-            f"{state.get('route', 'delegate')}")
+            f"🧭 Supervisor plan: "
+            f"{' -> '.join(decision.get('agents') or [])} "
+            f"(conf {decision.get('confidence')})")
     for t in state.get("tasks", []) or []:
         details.append(f"- {t.get('worker')}: {t.get('instruction', '')}")
     if state.get("eval_criteria"):

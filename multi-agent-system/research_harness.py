@@ -36,7 +36,8 @@ from agents.supervisor import (SupervisorAgent, artifact_view,
                                merge_clarification)
 from checkpoint_store import default_checkpointer
 from agents.video_agent import VideoAgent
-from llm import RateLimitExhausted, ask_llm, classify_intent, get_llm
+from agents.registry import default_registry
+from llm import RateLimitExhausted, ask_llm, get_llm
 from tools.search import search_web
 
 SCHEMA_VERSION = 1
@@ -60,11 +61,14 @@ class ResearchState(TypedDict, total=False):
     original_topic: str
     user_clarification: str
     clarification_rounds: int
-    route: str                 # handled | ask_user | delegate (legacy: clarify|direct|research in handoff)
+    last_clarify_topic: str; resumed_clarification: bool
+    route: str                 # handled | ask_user | delegate
+    route_plan: list; plan_queue: list; pending_agents: list
+    current_agent: str
     handled_by: str            # supervisor | workers
     delegated: bool
     supervisor_decision: dict
-    intent: str                # greeting|capability|clarify|direct_question|research_task|injection
+    intent: str                # label derived from chosen plan (reporting only)
     intent_confidence: float
     intent_source: str         # llm | deterministic | fallback_wordlist
     reply: str                 # clarification / direct answer
@@ -151,7 +155,7 @@ class ResearchHarness:
     def __init__(self, llm=None, search_fn=search_web, max_revisions=2,
                  search_timeout_s=20, video_provider=None,
                  video_output_dir=None, checkpoint_db=None,
-                 checkpointer=None):
+                 checkpointer=None, registry=None):
         self.llm = llm
         self.search_fn = search_fn
         self.max_revisions = max_revisions
@@ -160,6 +164,15 @@ class ResearchHarness:
         self.video_output_dir = video_output_dir
         self.checkpoint_db = checkpoint_db
         self.checkpointer = checkpointer
+        # Registry = routing surface (no topic_picker in this graph).
+        self.registry = registry or default_registry(
+            include_topic_picker=False)
+        self.registry.bind("orchestrator", self.planner)
+        self.registry.bind("research", self.research)
+        self.registry.bind("script_writer", self.analyze)
+        self.registry.bind("review", self.review)
+        self.registry.bind("judge", self.judge)
+        self.registry.bind("video", self.video)
 
     def _llm(self):
         if self.llm is None:
@@ -168,17 +181,16 @@ class ResearchHarness:
 
     # 1. supervisor gatekeeper ----------------------------------------
     def guard_and_route(self, state):
-        """Supervisor decides FIRST (Ankit): greeting/capability/
-        direct/injection supervisor khud handle karta hai, delegate
-        nahi karta. Clarify/low-confidence par graph interrupt se
-        rukta hai aur user se poochhta hai. Sirf confident
-        research_task planner/workers ko delegate hota hai."""
+        """Supervisor decides FIRST, routing by agent description:
+        conversational/direct plans woh khud handle karta hai,
+        unclear par interrupt se poochhta hai, baaki plan dispatch
+        queue mein execute hota hai."""
         t0, topic = time.time(), (state.get("topic") or "").strip()
         try:
             llm = self._llm()
         except Exception:
             llm = None  # no provider -> supervisor offline fallback
-        out = SupervisorAgent(llm).decide({**state, "topic": topic})
+        out = SupervisorAgent(llm, registry=self.registry).decide({**state, "topic": topic})
         out["trace"] = state.get("trace", []) + [_trace(
             state, "supervisor", t0,
             f"{out.get('intent')} conf={out.get('intent_confidence')} "
@@ -198,8 +210,10 @@ class ResearchHarness:
         })
         topic = merge_clarification(state.get("topic", ""), answer)
         return {"topic": topic, "user_clarification": str(answer or ""),
-                "clarification_rounds": state.get("clarification_rounds", 0) + 1,
+                # rounds already counted by supervisor when asking
+                "clarification_rounds": state.get("clarification_rounds", 0),
                 "needs_user_input": False, "question_for_user": "",
+                "resumed_clarification": True,
                 "messages": [HumanMessage(
                     content=f"[ask_user] user clarified -> {topic[:120]}")]}
 
@@ -420,43 +434,55 @@ class ResearchHarness:
 
     # graph ---------------------------------------------------------------
     def build(self, checkpointer=None):
+        """Graph nodes come from the registry: every card with a
+        handler is a node; dispatch executes the supervisor's plan
+        queue in order. Judge revision re-queues writer->review->
+        judge before any video; unapproved removes video."""
+        def judge_node(state):
+            out = self.judge(state)
+            queue = list(state.get("plan_queue") or [])
+            verdict = out.get("verdict")
+            if verdict == "needs_revision" and \
+                    out.get("revision_count", 0) <= self.max_revisions \
+                    and state.get("sources"):
+                cycle = [n for n in ("script_writer", "review",
+                                     "judge") if n in self.registry]
+                out["plan_queue"] = cycle + queue
+            elif verdict != "approved":
+                out["plan_queue"] = [n for n in queue if n != "video"]
+            return out
+
+        def dispatch(state):
+            queue = list(state.get("plan_queue") or [])
+            if not queue:
+                return {"current_agent": "", "plan_queue": []}
+            return {"current_agent": queue[0], "plan_queue": queue[1:]}
+
         b = StateGraph(ResearchState)
-        for name, fn in [("supervisor", self.guard_and_route),
-                         ("ask_user", self.ask_user),
-                         ("planner", self.planner),
-                         ("research", self.research),
-                         ("analyze", self.analyze),
-                         ("review", self.review),
-                         ("judge", self.judge),
-                         ("video", self.video)]:
-            b.add_node(name, fn)
+        b.add_node("supervisor", self.guard_and_route)
+        b.add_node("ask_user", self.ask_user)
+        b.add_node("dispatch", dispatch)
+        executable = []
+        for card in self.registry.cards():
+            if card.handler is None or card.name in (
+                    "supervisor", "direct_answer"):
+                continue
+            fn = judge_node if card.name == "judge" else card.handler
+            b.add_node(card.name, fn)
+            executable.append(card.name)
         b.add_edge(START, "supervisor")
-        b.add_conditional_edges("supervisor",
-            lambda st: {"delegate": "planner",
-                        "ask_user": "ask_user",
-                        "followup_video": "video",
-                        "followup_review": "review",
-                        "followup_rewrite": "analyze",
-                        }.get(st.get("route"), END),
-            {"planner": "planner", "ask_user": "ask_user",
-             "video": "video", "review": "review",
-             "analyze": "analyze", END: END})
+        b.add_conditional_edges(
+            "supervisor",
+            lambda st: {"delegate": "dispatch",
+                        "ask_user": "ask_user"}.get(st.get("route"), END),
+            {"dispatch": "dispatch", "ask_user": "ask_user", END: END})
         b.add_edge("ask_user", "supervisor")
-        b.add_edge("planner", "research")
-        b.add_edge("research", "analyze")
-        b.add_edge("analyze", "review")
-        b.add_edge("review", "judge")
-        b.add_conditional_edges("judge",
-            lambda st: "analyze" if st.get("verdict") == "needs_revision"
-                       and st.get("revision_count", 0) <= self.max_revisions
-                       and st.get("sources")
-                       else "video" if st.get("verdict") == "approved"
-                       and (st.get("make_video")
-                            or st.get("pending_action") == "video"
-                            or st.get("route") == "delegate")
-                       else END,
-            {"analyze": "analyze", "video": "video", END: END})
-        b.add_edge("video", END)
+        b.add_conditional_edges(
+            "dispatch",
+            lambda st: st.get("current_agent") or END,
+            {**{n: n for n in executable}, END: END})
+        for name in executable:
+            b.add_edge(name, "dispatch")
         return b.compile(checkpointer=checkpointer or self.checkpointer
                          or default_checkpointer(self.checkpoint_db))
 
@@ -493,7 +519,7 @@ class ResearchHarness:
         state = self._graph().invoke(
             {"topic": topic, "original_topic": topic,
              "messages": [HumanMessage(content=topic)],
-             "clarification_rounds": 0, "make_video": False},
+             "resumed_clarification": False, "make_video": False},
             config={"configurable": {"thread_id": thread_id},
                     "recursion_limit": 60})
         return self._finish(state, thread_id)
@@ -512,6 +538,7 @@ def handoff(state: dict) -> dict:
         "schema_version": SCHEMA_VERSION,
         "topic": state.get("topic", ""),
         "route": state.get("route", ""),
+        "route_plan": state.get("route_plan", []),
         "handled_by": state.get("handled_by", ""),
         "delegated": bool(state.get("delegated")),
         "intent": state.get("intent", ""),

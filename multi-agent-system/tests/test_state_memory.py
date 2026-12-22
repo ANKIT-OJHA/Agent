@@ -55,26 +55,26 @@ class CountingLLM:
         system, user = messages[0].content, messages[1].content
         low = user.lower()
         msg = low.split("user message:")[-1]
-        if "intent classifier" in system:
-            self.roles.append("classifier")
+        if "AVAILABLE AGENTS" in system:
+            self.roles.append("router")
             if "vedio" in msg or ("video" in msg and
                                   ("is script" in msg or "iss script" in msg)):
-                return Resp('{"intent":"followup_video","confidence":0.95,'
+                return Resp('{"action":"delegate","agents":["video"],"uses_prior_work":true,"confidence":0.95,'
                             '"reason":"stored script ka video","reply":""}')
             if "review" in msg and ("isko" in msg or "script" in msg):
-                return Resp('{"intent":"followup_review","confidence":0.95,'
+                return Resp('{"action":"delegate","agents":["review","judge"],"uses_prior_work":true,"confidence":0.95,'
                             '"reason":"stored script review","reply":""}')
             if "wahi wala kar do" in msg:
-                return Resp('{"intent":"clarify","confidence":0.3,'
+                return Resp('{"action":"ask","agents":[],"confidence":0.3,'
                             '"reason":"ambiguous","reply":""}')
             if "capability" in msg:
-                return Resp('{"intent":"capability","confidence":0.96,'
+                return Resp('{"action":"delegate","agents":["supervisor"],"asks_capabilities":true,"confidence":0.96,'
                             '"reason":"cap","reply":""}')
             if "topic" in msg or "research" in msg or "kids" in msg \
                     or "space" in msg:
-                return Resp('{"intent":"research_task","confidence":0.93,'
+                return Resp('{"action":"delegate","agents":["orchestrator","research","topic_picker","script_writer","review","judge","video"],"confidence":0.93,'
                             '"reason":"task","reply":""}')
-            return Resp('{"intent":"greeting","confidence":0.95,'
+            return Resp('{"action":"delegate","agents":["supervisor"],"confidence":0.95,'
                         '"reason":"greet","reply":"Namaste!"}')
         if "orchestrator" in system:
             self.roles.append("orchestrator")
@@ -130,7 +130,8 @@ def test_exact_elephant_followup_video_reuses_script():
                         thread_id="t-elephant")
         # Wahi script, video agent, nayi research/script bilkul nahi.
         assert out["intent"] == "followup_video", out["intent"]
-        assert out["route"] == "followup_video"
+        assert out["route"] == "delegate"
+        assert out["route_plan"] == ["video"]
         assert "script_writer" not in llm.roles, llm.roles
         assert "orchestrator" not in llm.roles and searches == []
         stored = out["script"]
@@ -248,7 +249,7 @@ def test_weak_single_source_flagged():
 def test_capability_answer_updated():
     assert "video khud nahi banata" not in CAPABILITY_REPLY
     assert "animated video" in CAPABILITY_REPLY
-    assert "is script ka video" in CAPABILITY_REPLY
+    assert "video" in CAPABILITY_REPLY and "review" in CAPABILITY_REPLY
 
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):

@@ -122,8 +122,8 @@ class PipeLLM(ReviewLLM):
         self.script = script; self.script_calls = 0
     def invoke(self, messages):
         system, user = messages[0].content, messages[1].content
-        if "intent classifier" in system:
-            return Resp('{"intent":"research_task","confidence":0.93,'
+        if "AVAILABLE AGENTS" in system:
+            return Resp('{"action":"delegate","agents":["orchestrator","research","topic_picker","script_writer","review","judge","video"],"confidence":0.93,'
                         '"reason":"task","reply":""}')
         if "plan research" in system:
             return Resp('{"search_query":"claude sonnet 5.6 launch",'

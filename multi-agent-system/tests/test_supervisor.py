@@ -3,7 +3,7 @@ Run: python tests/test_supervisor.py
 
 Ankit (2026-12-22): supervisor ko lage ki ye aage bhejne ke liye
 nahi hai to nahi bhejna — supervisor khud handle kare. Sirf
-confident research_task workers ko delegate ho. Low confidence /
+description-matching plan workers ko delegate ho. Unclear /
 weird par graph interrupt se ruke, user se poochhe, resume ho.
 """
 import os, sys
@@ -28,22 +28,22 @@ class CountingLLM:
     def invoke(self, messages):
         system, user = messages[0].content, messages[1].content
         low = user.lower().split("user message:")[-1].strip()
-        if "intent classifier" in system:
-            self.roles.append("classifier")
+        if "AVAILABLE AGENTS" in system:
+            self.roles.append("router")
             if "capability" in low or "kya kar sakte" in low:
-                return Resp('{"intent":"capability","confidence":0.96,"reason":"cap","reply":""}')
+                return Resp('{"action":"delegate","agents":["supervisor"],"asks_capabilities":true,"confidence":0.96,"reason":"cap","reply":""}')
             if "topic" in low or "research" in low:
-                return Resp('{"intent":"research_task","confidence":0.93,"reason":"task","reply":""}')
+                return Resp('{"action":"delegate","agents":["orchestrator","research","topic_picker","script_writer","review","judge","video"],"confidence":0.93,"reason":"task","reply":""}')
             if "rag" in low:
-                return Resp('{"intent":"direct_question","confidence":0.9,"reason":"general","reply":""}')
+                return Resp('{"action":"delegate","agents":["direct_answer"],"confidence":0.9,"reason":"general","reply":""}')
             if "kuch bhi" in low:  # ambiguous -> low confidence
-                return Resp('{"intent":"research_task","confidence":0.3,"reason":"unclear","reply":""}')
-            return Resp('{"intent":"greeting","confidence":0.95,"reason":"greet","reply":"Namaste! Main theek hoon, aap kaise hain?"}')
+                return Resp('{"action":"delegate","agents":["orchestrator","research","topic_picker","script_writer","review","judge","video"],"confidence":0.3,"reason":"unclear","reply":""}')
+            return Resp('{"action":"delegate","agents":["supervisor"],"confidence":0.95,"reason":"greet","reply":"Namaste! Main theek hoon, aap kaise hain?"}')
         if "Answer briefly" in system:
             self.roles.append("supervisor_direct"); return Resp("RAG matlab retrieval ke saath jawab.")
         if "orchestrator" in system:
             self.roles.append("orchestrator")
-            return Resp('{"task_type":"video_topic","goal":"g","tasks":[{"worker":"platform_research","instruction":"s"},{"worker":"topic_picker","instruction":"p"},{"worker":"script_writer","instruction":"w"}],"eval_criteria":["sourced"]}')
+            return Resp('{"task_type":"video_topic","goal":"g","tasks":[{"worker":"research","instruction":"s"},{"worker":"topic_picker","instruction":"p"},{"worker":"script_writer","instruction":"w"}],"eval_criteria":["sourced"]}')
         if "plan research" in system:
             self.roles.append("planner")
             return Resp('{"search_query":"kids animal moral stories hindi","sub_questions":["a","b","c"]}')
@@ -125,7 +125,7 @@ def test_low_confidence_interrupt_and_resume():
 
 def test_gibberish_interrupt_then_greeting_resume():
     agent, llm, searches = make_agent()
-    # classifier mock: unknown -> greeting; use low-conf path instead
+    # router mock: unknown -> greeting; use low-conf path instead
     out = agent.run("kuch bhi", thread_id="t-gib")
     assert out["interrupted"]
     out2 = agent.resume("t-gib", "hello")

@@ -20,17 +20,17 @@ class Resp:
 class MockLLM:
     def invoke(self, messages):
         system, user = messages[0].content, messages[1].content
-        if "intent classifier" in system:
+        if "AVAILABLE AGENTS" in system:
             low = user.lower().split("user message:")[-1].strip()
             if "capability" in low or "kya kar sakte" in low:
-                return Resp('{"intent":"capability","confidence":0.95,"reason":"asks capability","reply":""}')
+                return Resp('{"action":"delegate","agents":["supervisor"],"asks_capabilities":true,"confidence":0.95,"reason":"asks capability","reply":""}')
             if any(w in low for w in ("helllo","kya hal","kaise ho","namaste","salaam","hi","heyyy","hiiii")) and "topic" not in low and "rag" not in low:
-                return Resp('{"intent":"greeting","confidence":0.95,"reason":"greeting","reply":"Namaste! Main theek hoon, aap kaise hain?"}')
+                return Resp('{"action":"delegate","agents":["supervisor"],"confidence":0.95,"reason":"greeting","reply":"Namaste! Main theek hoon, aap kaise hain?"}')
             if low.strip() in ("hjghg","asdfgh","x"):
-                return Resp('{"intent":"clarify","confidence":0.9,"reason":"gibberish","reply":"Samajh nahi aaya, saaf likh dijiye."}')
+                return Resp('{"action":"ask","agents":[],"confidence":0.9,"reason":"gibberish","reply":"Samajh nahi aaya, saaf likh dijiye."}')
             if "rag kya hai" in low:
-                return Resp('{"intent":"direct_question","confidence":0.9,"reason":"general knowledge","reply":""}')
-            return Resp('{"intent":"research_task","confidence":0.92,"reason":"needs research","reply":""}')
+                return Resp('{"action":"delegate","agents":["direct_answer"],"confidence":0.9,"reason":"general knowledge","reply":""}')
+            return Resp('{"action":"delegate","agents":["orchestrator","research","topic_picker","script_writer","review","judge","video"],"confidence":0.92,"reason":"needs research","reply":""}')
         if "plan research" in system:
             return Resp('{"search_query":"kids animal moral stories hindi",'
                         '"sub_questions":["kids animal stories trend kya hai",'

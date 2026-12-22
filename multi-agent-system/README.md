@@ -123,8 +123,8 @@ and `cp .env.example .env`.
   (`GOOGLE_MODEL` / `GROQ_MODEL` / `NVIDIA_MODEL` / `OPENAI_MODEL`).
   Providers retire model IDs regularly — a `404 model_not_found` means
   set the matching `*_MODEL` variable to a current model ID.
-  **Groq free-tier rate limits (8000 tokens/minute):** intent routing
-  uses the smaller `openai/gpt-oss-20b` (`GROQ_CLASSIFIER_MODEL` to
+  **Groq free-tier rate limits (8000 tokens/minute):** supervisor routing
+  uses the smaller `openai/gpt-oss-20b` (`GROQ_ROUTER_MODEL` to
   override), every call has a `max_tokens` cap and a prompt-size
   budget, calls run sequentially, and a `429` is retried with
   exponential backoff + jitter honouring the provider's wait
@@ -193,29 +193,22 @@ See `agents/README.md` for the agent contract and how to add one.
 harness, not a chatbot:
 
 ```
-LLM intent router (classify_intent: greeting | capability | clarify |
-  direct_question | research_task | injection | followup_video |
-  followup_review | followup_rewrite | followup_show; structured JSON +
-  confidence, low confidence -> clarify/ask. Intent LLM judge karta
-  hai, word list nahi — user kuch bhi type kar sakta hai. Deterministic
-  code sirf empty + obvious injection pre-check; word lists sirf
-  OFFLINE fallback jab LLM na ho. Capability sawaal ka canned truthful
-  jawab, research bilkul nahi.)
-  -> route (clarify | direct | research)
-  -> planner (sub-questions + English search query)
-  -> platform research (web/news/YouTube/X/Instagram, relevance-filtered)
-  -> analysis + script draft (every claim cited [n])
-  -> REVIEW agent (independent authenticity: har claim cited source
-     snippet se re-check, invented/unsupported/badly-cited claim draft
-     se hat-ta hai, source quality+freshness; fail-closed)
-  -> judge/evals (quality; review fail ko overrule nahi kar sakta)
-  -> bounded revision loop (max 2) -> human ask on low confidence
-  -> VIDEO agent (sirf review-approved script: scene breakdown +
-     timing/voiceover/visual prompts/captions -> pluggable provider;
-     provider na ho to ready-to-film scene pack + "generation pending",
-     fake/photo-motion video kabhi nahi -> ffmpeg 9:16 assembly ->
-     video verifier: real motion frame-diff, caption sync, audio
-     full-length, unverified claim reject)
+Supervisor routing BY AGENT DESCRIPTION (agents/registry.py):
+  har agent ka AgentCard hai — name, description, capabilities,
+  inputs/outputs, requirements. Supervisor ka system prompt inhi
+  descriptions se GENERATE hota hai (jaise system prompt mein tools
+  ki list), aur LLM request ke hisaab se agent(s)/pipeline ka PLAN
+  deta hai. Koi hardcoded intent category nahi, koi word-list
+  routing nahi, koi specific example prompt mein nahi. Naya agent =
+  registry mein card + handler register karo; supervisor use agle
+  prompt mein khud dekhega, graph use execute karega, capability
+  jawab mein bhi khud aa jayega — routing code change nahi.
+  Deterministic code sirf: empty + obvious injection guardrail,
+  plan validation (sirf registered agents), card gates (video sirf
+  review-approved script se; revised script dobara review+judge),
+  clarify-at-most-once. Word lists sirf OFFLINE fallback jab LLM
+  na ho, labelled.
+  -> dispatch plan_queue ko order mein execute karta hai
 ```
 
 Output is a structured handoff (`schema_version: 1`): sources, claims
@@ -228,7 +221,8 @@ Run it (key in `.env`, e.g. `NVIDIA_NIM_API_KEY` + `LLM_PROVIDER=nvidia`):
 python research_harness.py "kids YouTube channel ke liye video topic chahiye"
 python tests\test_research_harness.py   # golden tests, mock LLM, no key
 python tests\test_guardrails.py
-python tests\test_router.py   # LLM intent router + capability
+python tests\test_router.py   # description routing + capability
+python tests\test_registry_routing.py  # registry/new-agent routing
 ```
 
 Full design report: `RESEARCH-HARNESS-REPORT.md`.
@@ -245,7 +239,7 @@ Fix: poori chat EK `thread_id` par chalti hai; canonical artifact
 `state["script"]` (+ sources/review/claims/video/artifact_topic)
 checkpoint mein persist hota hai (`checkpoint_store.py` sqlite
 saver, app default `agent_state.sqlite`, restart ke baad bhi yaad).
-Supervisor classifier ko prior-work summary deta hai aur follow-ups
+Supervisor ko prior-work summary milta hai aur woh follow-ups
 ("is script ka video banao", "isko review karo", "isko chhota
 karo", "script dikhao") seedha video/review/script-writer ko stored
 script ke saath route karta hai — nayi research/script kabhi nahi,

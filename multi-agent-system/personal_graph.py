@@ -1,27 +1,23 @@
 """Personal multi-agent graph (Ankit's design, 2026-12-22).
 
-Supervisor is the GATEKEEPER (Ankit: "supervisor ko lage ki ye aage
-bhejne ke liye nahi hai to nahi bhejna — wahi supervisor handle
-kare"):
+Supervisor is the GATEKEEPER and routes BY AGENT DESCRIPTION
+(Ankit: "agents me description hote hai, jab kuch bhi pucha jayega
+to wo agent ke description pe route hoga"): its system prompt lists
+every registered agent (agents/registry.py) with description/
+capabilities/inputs/outputs/requirements, and the LLM returns a
+PLAN — the ordered agents whose descriptions match the request.
+No hardcoded intent categories.
 
-    START -> supervisor (LLM intent judgement, decides)
-              |- greeting/capability/direct/injection
+    START -> supervisor (reads registry descriptions, returns plan)
+              |- plan=[supervisor]/[direct_answer]
               |     -> supervisor handles ITSELF -> END (no workers)
-              |- clarify / low confidence / weird
-              |     -> ask_user: LangGraph interrupt() pauses the
-              |        graph on its checkpoint/thread, asks the user,
-              |        Command(resume=answer) resumes -> supervisor
-              |        re-judges the clarified topic
-              '- research_task, sufficient confidence ONLY
-                    -> orchestrator (plan+evals) -> platform_research
-                    -> topic_picker -> script_writer -> REVIEW agent
-                    (independent authenticity: har claim source se
-                    verify, unsupported hatao) -> judge (quality;
-                    review fail ko overrule nahi kar sakta)
-                                          | approved + video task
-                                          |   -> VIDEO agent (animated
-                                          |      clips/scene pack) -> END
-                                          | needs_revision -> script_writer
+              |- unclear/gibberish -> ask_user: LangGraph interrupt()
+              |     pauses, asks once, resume -> supervisor re-routes
+              '- delegate -> dispatch executes plan_queue in order:
+                    each agent node -> dispatch -> next agent ... END
+                    (judge needs_revision re-queues script_writer ->
+                     review -> judge before any video; video only
+                     after review approval)
 
 Checkpointing: graph compiles with a checkpointer keyed by
 thread_id. SAME thread_id every turn = conversation memory (topic,
@@ -44,6 +40,7 @@ from langgraph.graph.message import add_messages
 from langgraph.types import Command, interrupt
 
 from agents.judge import JudgeAgent
+from agents.registry import default_registry
 from agents.orchestrator import OrchestratorAgent
 from agents.supervisor import (SupervisorAgent, artifact_view,
                                merge_clarification)
@@ -58,7 +55,12 @@ from tools.search import search_web
 class AgentState(TypedDict, total=False):
     topic: str; original_topic: str; user_clarification: str
     clarification_rounds: int
+    last_clarify_topic: str; resumed_clarification: bool
     route: str            # handled | ask_user | delegate
+    route_plan: list      # agents supervisor chose, in order
+    plan_queue: list      # agents still to execute
+    pending_agents: list  # agents waiting for prior work to exist
+    current_agent: str
     handled_by: str       # supervisor | workers
     delegated: bool
     supervisor_decision: dict
@@ -81,19 +83,31 @@ class AgentState(TypedDict, total=False):
 
 def build_personal_graph(llm=None, search_fn=search_web, max_revisions=None,
                          checkpointer=None, video_provider=None,
-                         video_output_dir=None, checkpoint_db=None):
+                         video_output_dir=None, checkpoint_db=None,
+                         registry=None):
     if max_revisions is None:
         try:
             max_revisions = max(0, int(os.getenv("MAX_REVISIONS", 2)))
         except ValueError:
             max_revisions = 2
     shared = llm or get_llm()
-    supervisor = SupervisorAgent(shared)
-    orch = OrchestratorAgent(shared)
+    registry = registry or default_registry()
+    orch = OrchestratorAgent(shared, registry=registry)
     workers = WorkerAgents(shared, search_fn=search_fn)
     review, judge = ReviewAgent(shared), JudgeAgent(shared)
     video = VideoAgent(provider=video_provider,
                        output_dir=video_output_dir)
+    # Registry = routing surface. Bind handlers, then supervisor
+    # reads the same descriptions. Extra registered agents with a
+    # handler become graph nodes automatically (no code change).
+    registry.bind("orchestrator", orch.plan)
+    registry.bind("research", workers.platform_research)
+    if "topic_picker" in registry:
+        registry.bind("topic_picker", workers.topic_picker)
+    registry.bind("script_writer", workers.script_writer)
+    registry.bind("review", review.review)
+    registry.bind("judge", judge.judge)
+    supervisor = SupervisorAgent(shared, registry=registry)
 
     def ask_user(state):
         """Human-in-loop pause. interrupt() FIRST — no side effects
@@ -109,45 +123,38 @@ def build_personal_graph(llm=None, search_fn=search_web, max_revisions=None,
         })
         topic = merge_clarification(state.get("topic", ""), answer)
         return {"topic": topic, "user_clarification": str(answer or ""),
-                "clarification_rounds": state.get("clarification_rounds", 0) + 1,
+                # rounds already counted by supervisor when asking
+                "clarification_rounds": state.get("clarification_rounds", 0),
                 "needs_user_input": False, "question_for_user": "",
+                "resumed_clarification": True,
                 "messages": [HumanMessage(
                     content=f"[ask_user] user clarified -> {topic[:120]}")]}
 
     def video_node(state):
         out = video.make_video(state)
         pack = out.get("video") or {}
-        out = {**out, "pending_action": "", "last_action": "video"}
-        if str(state.get("route", "")).startswith("followup") or \
-                state.get("pending_action") == "video":
-            # Follow-up turn: reply video ke baare mein, script dobara
-            # nahi (script state mein stored hai, UI context dikhata hai).
-            if pack.get("video_path"):
-                reply = "🎬 Usi script ka animated video ready hai!"
-            elif pack.get("scenes"):
-                reply = (f"🎬 Usi script se video ka scene pack ready hai "
-                         f"({len(pack['scenes'])} scenes, "
-                         f"{pack.get('total_duration_s')}s). "
-                         f"{pack.get('status_reason', '')}")
-            else:
-                reply = ("🎬 Video nahi ban paya: "
-                         + pack.get("status_reason", "script review-"
-                                    "approved nahi hai."))
-            out.update({"reply": reply, "report": reply})
+        out = {**out, "pending_action": "", "pending_agents": [],
+               "last_action": "video"}
+        if pack.get("video_path"):
+            reply = "🎬 Usi script ka animated video ready hai!"
+        elif pack.get("scenes"):
+            reply = (f"🎬 Usi script se video ka scene pack ready hai "
+                     f"({len(pack['scenes'])} scenes, "
+                     f"{pack.get('total_duration_s')}s). "
+                     f"{pack.get('status_reason', '')}")
+        else:
+            reply = ("🎬 Video nahi ban paya: "
+                     + pack.get("status_reason", "script review-"
+                                "approved nahi hai."))
+        out.update({"reply": reply})
+        # Follow-up turn: reply video ke baare mein hai, script
+        # dobara nahi (stored hai, UI context dikhata hai). New
+        # pipeline: report script hi rahe, reply video note.
+        if str(state.get("task_type", "")).startswith("followup"):
+            out["report"] = reply
         return out
 
-    def route_after_judge(state):
-        if state.get("verdict") == "approved":
-            # Video sirf review-approved script se, aur sirf video
-            # task / explicit request par. Provider na ho to video
-            # agent scene pack + 'generation pending' deta hai.
-            if state.get("make_video") or state.get("pending_action") == "video" \
-                    or state.get("task_type") == "video_topic":
-                return "video"
-            return END
-        if state.get("revision_count", 0) > max_revisions:
-            return END
-        return "script_writer"
+    registry.bind("video", video_node)
 
     def checked(name, fn, required):
         """Validate each agent handoff: required keys present and sane
@@ -157,7 +164,7 @@ def build_personal_graph(llm=None, search_fn=search_web, max_revisions=None,
             out = fn(state) or {}
             merged = {**state, **out}
             problems = [k for k in required if merged.get(k) in (None, "")]
-            if name == "platform_research" and not isinstance(merged.get("sources"), list):
+            if name == "research" and not isinstance(merged.get("sources"), list):
                 problems.append("sources:not-a-list")
             if name == "review":
                 sc = (merged.get("credibility") or {}).get("score")
@@ -168,42 +175,60 @@ def build_personal_graph(llm=None, search_fn=search_web, max_revisions=None,
                        "verdict": out.get("verdict") or "needs_revision",
                        "messages": out.get("messages", []) + [
                            HumanMessage(content=f"[handoff-check] {name} output invalid: {problems}")]}
+            if name == "judge":
+                # Revision loop inside the plan queue: needs_revision
+                # re-queues writer->review->judge BEFORE any video;
+                # not approved removes video (gate); abstained stops.
+                queue = list(state.get("plan_queue") or [])
+                verdict = out.get("verdict") or merged.get("verdict")
+                if verdict == "needs_revision" and \
+                        merged.get("revision_count", 0) <= max_revisions \
+                        and merged.get("sources"):
+                    cycle = [n for n in ("script_writer", "review",
+                                         "judge") if n in registry]
+                    out["plan_queue"] = cycle + queue
+                elif verdict != "approved":
+                    out["plan_queue"] = [n for n in queue
+                                         if n != "video"]
             return out
         return node
+
+    REQUIRED = {"orchestrator": ["task_type"], "research": ["findings"],
+                "script_writer": ["draft"], "review": ["review"],
+                "video": ["video"], "judge": ["judgement", "verdict"]}
+
+    def dispatch(state):
+        """Pop the next agent from the supervisor's plan queue."""
+        queue = list(state.get("plan_queue") or [])
+        if not queue:
+            return {"current_agent": "", "plan_queue": []}
+        return {"current_agent": queue[0], "plan_queue": queue[1:]}
 
     b = StateGraph(AgentState)
     b.add_node("supervisor", supervisor.decide)
     b.add_node("ask_user", ask_user)
-    b.add_node("orchestrator", checked("orchestrator", orch.plan, ["task_type"]))
-    b.add_node("platform_research", checked("platform_research", workers.platform_research, ["findings"]))
-    b.add_node("topic_picker", checked("topic_picker", workers.topic_picker, []))
-    b.add_node("script_writer", checked("script_writer", workers.script_writer, ["draft"]))
-    b.add_node("review", checked("review", review.review, ["review"]))
-    b.add_node("video", checked("video", video_node, ["video"]))
-    b.add_node("judge", checked("judge", judge.judge, ["judgement", "verdict"]))
+    b.add_node("dispatch", dispatch)
+    executable = []
+    for card in registry.cards():
+        if card.handler is None or card.name in (
+                "supervisor", "direct_answer"):
+            continue
+        b.add_node(card.name, checked(card.name, card.handler,
+                                      REQUIRED.get(card.name, [])))
+        executable.append(card.name)
     b.add_edge(START, "supervisor")
     b.add_conditional_edges(
         "supervisor",
-        lambda st: {"delegate": "orchestrator",
-                    "ask_user": "ask_user",
-                    # Follow-ups: stored script, no new research.
-                    "followup_video": "video",
-                    "followup_review": "review",
-                    "followup_rewrite": "script_writer",
-                    }.get(st.get("route"), END),
-        {"orchestrator": "orchestrator", "ask_user": "ask_user",
-         "video": "video", "review": "review",
-         "script_writer": "script_writer", END: END})
-    b.add_edge("ask_user", "supervisor")   # re-judge clarified topic
-    b.add_edge("orchestrator", "platform_research")
-    b.add_edge("platform_research", "topic_picker")
-    b.add_edge("topic_picker", "script_writer")
-    b.add_edge("script_writer", "review")
-    b.add_edge("review", "judge")
-    b.add_conditional_edges("judge", route_after_judge,
-                            {"script_writer": "script_writer",
-                             "video": "video", END: END})
-    b.add_edge("video", END)
+        lambda st: {"delegate": "dispatch",
+                    "ask_user": "ask_user"}.get(st.get("route"), END),
+        {"dispatch": "dispatch", "ask_user": "ask_user", END: END})
+    b.add_edge("ask_user", "supervisor")   # re-route clarified topic
+    b.add_conditional_edges(
+        "dispatch",
+        lambda st: st.get("current_agent") or END,
+        {**{n: n for n in executable}, END: END})
+    for name in executable:
+        b.add_edge(name, "dispatch")
     return b.compile(checkpointer=checkpointer
                      or default_checkpointer(checkpoint_db))
 
@@ -240,12 +265,14 @@ class PersonalAgent:
 
     def __init__(self, llm=None, search_fn=search_web, max_revisions=None,
                  checkpointer=None, video_provider=None,
-                 video_output_dir=None, checkpoint_db=None):
+                 video_output_dir=None, checkpoint_db=None,
+                 registry=None):
+        self.registry = registry
         self.graph = build_personal_graph(
             llm=llm, search_fn=search_fn, max_revisions=max_revisions,
             checkpointer=checkpointer, video_provider=video_provider,
             video_output_dir=video_output_dir,
-            checkpoint_db=checkpoint_db)
+            checkpoint_db=checkpoint_db, registry=registry)
 
     def _config(self, thread_id):
         return {"configurable": {"thread_id": thread_id},
@@ -261,7 +288,7 @@ class PersonalAgent:
         state = self.graph.invoke(
             {"topic": topic, "original_topic": topic,
              "messages": [HumanMessage(content=topic)],
-             "clarification_rounds": 0,
+             "resumed_clarification": False,
              "make_video": make_video,
              "voiceover_audio": voiceover_audio or ""},
             config=self._config(thread_id))
