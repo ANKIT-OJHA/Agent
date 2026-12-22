@@ -13,7 +13,7 @@ never dies on bad JSON.
 """
 from __future__ import annotations
 from langchain_core.messages import HumanMessage
-from llm import ask_llm, classify_intent
+from llm import RateLimitExhausted, ask_llm, classify_intent, user_facing_error
 from agents._json import parse_json, as_str_list
 
 VIDEO_WORDS = ("video", "youtube", "reel", "shorts", "channel", "script", "topic")
@@ -75,9 +75,9 @@ class OrchestratorAgent:
                 ans = ask_llm(self.llm,
                     "Answer briefly and truthfully in the user's language. "
                     "If unsure or it needs current facts, say so plainly.",
-                    topic)
+                    topic, call_type="direct")
             except Exception as exc:
-                ans = f"Abhi jawab nahi ban paya ({type(exc).__name__})."
+                ans = user_facing_error(exc)
             return {"task_type": "direct_answer", "goal": "Direct answer",
                     "tasks": [], "eval_criteria": [], "draft": ans,
                     "report": ans, "sources": [], "findings": "",
@@ -101,7 +101,7 @@ class OrchestratorAgent:
             '{"task_type":"video_topic|research|general","goal":"...",'
             '"tasks":[{"worker":"...","instruction":"..."}],'
             '"eval_criteria":["...","..."]}. 3-5 eval criteria, each checkable.',
-            f"User task: {topic}")
+            f"User task: {topic}", call_type="planner")
         plan = parse_json(raw)
         if not isinstance(plan, dict) or not plan.get("tasks"):
             plan = _fallback(topic)

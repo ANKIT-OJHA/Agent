@@ -33,7 +33,7 @@ from langgraph.types import Command, interrupt
 
 from agents._json import as_str_list, parse_json
 from agents.supervisor import SupervisorAgent, merge_clarification
-from llm import ask_llm, classify_intent, get_llm
+from llm import RateLimitExhausted, ask_llm, classify_intent, get_llm
 from tools.search import search_web
 
 SCHEMA_VERSION = 1
@@ -115,7 +115,7 @@ def _quality(url):
     return 0.7 if host else 0.0
 
 
-def _clean_snippet(text, cap=600):
+def _clean_snippet(text, cap=350):  # token budget
     """Tool output is untrusted: drop instruction-like lines, cap size."""
     lines = [ln for ln in str(text or "").splitlines() if not _INJECT.search(ln)]
     return " ".join(" ".join(lines).split())[:cap]
@@ -203,11 +203,13 @@ class ResearchHarness:
                 "short English query, max 8 words\",\"sub_questions\":[\"3-5 "
                 "specific sub-questions\"]}. Capture the SUBJECT, not format "
                 "words like video/channel.",
-                f"Topic: {topic}")
+                f"Topic: {topic}", call_type="planner")
             data = parse_json(raw)
             if isinstance(data, dict):
                 query = str(data.get("search_query", ""))[:120].strip()
                 subs = as_str_list(data.get("sub_questions"), 5)
+        except RateLimitExhausted:
+            raise
         except Exception:
             pass
         if not query:
@@ -252,7 +254,7 @@ class ResearchHarness:
                     "relevance": rel, "quality": _quality(url)})
         sources.sort(key=lambda s: s["relevance"] * 0.6 + s["quality"] * 0.4,
                      reverse=True)
-        sources = sources[:12]           # context cap: best evidence only
+        sources = sources[:8]            # token budget: best evidence only
         findings = "\n\n".join(
             f"[{i}] ({s['platform']}) {s['title']}\nURL: {s['url']}\n{s['snippet']}"
             for i, s in enumerate(sources, 1)) or \
@@ -286,9 +288,11 @@ class ResearchHarness:
                 "likho (Hindi/Hinglish/English).",
                 f"Topic: {state['topic']}\nSub-questions: {state.get('sub_questions')}\n\n"
                 f"Findings:\n{state.get('findings','')}"
-                + (f"\n\nFix this feedback:\n{feedback}" if feedback else ""))
+                + (f"\n\nFix this feedback:\n{feedback}" if feedback else ""), call_type="script")
             if not draft.strip():
                 raise ValueError("empty draft")
+        except RateLimitExhausted:
+            raise  # clean UI message, not a silent extractive draft
         except Exception:
             # Extractive fallback: cited source lines, no invented prose.
             draft = "Analysis (sources se seedha):\n" + "\n".join(
@@ -323,10 +327,12 @@ class ResearchHarness:
                     "List factual claims in the draft NOT supported by the "
                     "findings (discrepancy check). Reply ONLY JSON: "
                     "{\"unsupported_claims\":[\"...\"]}",
-                    f"Findings:\n{state.get('findings','')}\n\nDraft:\n{draft}")
+                    f"Findings:\n{state.get('findings','')}\n\nDraft:\n{draft}", call_type="verifier")
                 data = parse_json(raw)
                 if isinstance(data, dict):
                     unsupported = as_str_list(data.get("unsupported_claims"), 10)
+            except RateLimitExhausted:
+                raise
             except Exception:
                 unsupported = []
         if unsupported:
@@ -384,7 +390,7 @@ class ResearchHarness:
                 "{\"scores\":[{\"criterion\":\"...\",\"score\":0,"
                 "\"reason\":\"...\"}],\"feedback\":\"what to fix\"}",
                 f"Criteria: {criteria}\nVerification: {state.get('verification')}\n"
-                f"Credibility: {state.get('credibility')}\n\nDraft:\n{state.get('draft','')}")
+                f"Credibility: {state.get('credibility')}\n\nDraft:\n{state.get('draft','')}", call_type="judge")
             data = parse_json(raw)
             if isinstance(data, dict):
                 feedback = str(data.get("feedback", ""))
@@ -396,6 +402,8 @@ class ResearchHarness:
                             s = 0
                         scores.append({"criterion": str(item.get("criterion", "")),
                                        "score": s, "reason": str(item.get("reason", ""))})
+        except RateLimitExhausted:
+            raise
         except Exception:
             scores = []
         if not scores:   # unparseable judge NEVER passes the draft

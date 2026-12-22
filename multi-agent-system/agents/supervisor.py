@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from langchain_core.messages import HumanMessage
 
-from llm import INTENT_CONFIDENCE_MIN, ask_llm, classify_intent
+from llm import INTENT_CONFIDENCE_MIN, ask_llm, classify_intent, user_facing_error
 
 # Delegation bar: research only goes to workers at/above this.
 DELEGATE_MIN_CONFIDENCE = INTENT_CONFIDENCE_MIN
@@ -106,9 +106,9 @@ class SupervisorAgent:
                     self.llm,
                     "Answer briefly and truthfully in the user's language. "
                     "If unsure or it needs current facts, say so plainly.",
-                    topic)
+                    topic, call_type="direct")
             except Exception as exc:
-                reply = f"Abhi jawab nahi ban paya ({type(exc).__name__})."
+                reply = user_facing_error(exc)
             return self._handled(base, decision, intent, reply)
         return self._handled(base, decision, intent, c["reply"],
                              needs_user=(intent == "clarify"))

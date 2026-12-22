@@ -123,6 +123,14 @@ and `cp .env.example .env`.
   (`GOOGLE_MODEL` / `GROQ_MODEL` / `NVIDIA_MODEL` / `OPENAI_MODEL`).
   Providers retire model IDs regularly — a `404 model_not_found` means
   set the matching `*_MODEL` variable to a current model ID.
+  **Groq free-tier rate limits (8000 tokens/minute):** intent routing
+  uses the smaller `openai/gpt-oss-20b` (`GROQ_CLASSIFIER_MODEL` to
+  override), every call has a `max_tokens` cap and a prompt-size
+  budget, calls run sequentially, and a `429` is retried with
+  exponential backoff + jitter honouring the provider's wait
+  (`LLM_MAX_RETRIES` / `LLM_RETRY_BASE_S` to tune). If the limit
+  still persists, the UI shows a clean "ek minute ruk kar dobara"
+  message instead of the raw provider error.
 - **Search (optional):** `TAVILY_API_KEY` for better results. Without
   it, search uses DuckDuckGo — free, no key needed.
 

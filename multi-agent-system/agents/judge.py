@@ -18,7 +18,7 @@ class JudgeAgent:
             "criterion 0-10. Reply ONLY JSON: {\"scores\":[{\"criterion\":\"...\","
             "\"score\":0,\"reason\":\"...\"}],\"feedback\":\"what to fix\"}.",
             f"Eval criteria: {criteria}\nVerification: {state.get('verification')}\n"
-            f"Credibility: {state.get('credibility')}\n\nSolution:\n{state.get('draft','')}")
+            f"Credibility: {state.get('credibility')}\n\nSolution:\n{state.get('draft','')}", call_type="judge")
         data = parse_json(raw)
         scores = []
         if isinstance(data, dict):

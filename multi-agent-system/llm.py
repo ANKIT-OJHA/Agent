@@ -14,6 +14,11 @@ Selection:
     LLM_MODEL=<model name>                          optional override (wins)
     GOOGLE_MODEL / GROQ_MODEL / NVIDIA_MODEL /
     OPENAI_MODEL=<model name>                       per-provider override
+    GROQ_CLASSIFIER_MODEL=<model name>              Groq intent-router
+        model (default openai/gpt-oss-20b — smaller/cheaper than the
+        120b worker model, so routing does not eat the free-tier
+        8000 tokens/minute budget)
+    LLM_MAX_RETRIES / LLM_RETRY_BASE_S              429 retry tuning
 
 If LLM_PROVIDER is not set, the first key found wins, in this order:
 google > groq > nvidia > azure > openai.
@@ -23,7 +28,10 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
+import threading
+import time
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -84,11 +92,183 @@ def extract_text(content) -> str:
     return str(content)
 
 
-def ask_llm(llm: BaseChatModel, system: str, user: str) -> str:
-    """One system+user round trip, returning clean plain text."""
-    response = llm.invoke(
-        [SystemMessage(content=system), HumanMessage(content=user)]
-    )
+# ------------------------------------------------------- rate-limit safety
+# Groq free tier is 8000 tokens/minute (TPM) for openai/gpt-oss-120b.
+# One research run makes ~8 sequential LLM calls (classifier, planner,
+# query, topic, script, verifier, credibility, judge, +revisions), so
+# uncapped output + long findings blow the minute budget mid-run and
+# the user saw a raw 429 dump. Defences, all in ask_llm so every agent
+# gets them:
+#   1. per-call-type max_tokens caps (classifier tiny, script bounded)
+#   2. prompt char budgets (findings truncated before they are sent)
+#   3. a process-wide lock: LLM calls run SEQUENTIALLY, never burst
+#   4. 429 retry with exponential backoff + jitter, honouring the
+#      provider's retry-after / "try again in Xs" wait
+#   5. after retries, a clean Hinglish message — never the raw error
+MAX_TOKENS_BY_CALL = {
+    "classifier": 200,    # intent JSON only
+    "query": 60,          # one short search query
+    "planner": 500,       # sub-questions / orchestrator plan JSON
+    "topic_picker": 400,
+    "verifier": 500,
+    "credibility": 500,
+    "judge": 600,
+    "critic": 700,
+    "direct": 600,        # supervisor direct answer
+    "script": 1200,       # script/report draft — the big one, bounded
+    "worker": 800,
+}
+# ~4 chars/token: script prompt (system+findings+feedback) stays
+# ~2000 input tokens, so input+output fits a free-tier minute with
+# the other calls spaced by the lock + backoff.
+PROMPT_CHAR_BUDGET = {
+    "classifier": 3500, "query": 1200, "planner": 2500,
+    "topic_picker": 7000, "verifier": 8000, "credibility": 8000,
+    "judge": 8000, "critic": 9000, "direct": 3000,
+    "script": 9000, "worker": 7000,
+}
+RATE_LIMIT_USER_MESSAGE = (
+    "⏳ Abhi AI service ki free limit (per-minute tokens) khatm ho gayi "
+    "hai, isliye jawab ruk gaya. Ek minute ruk kar dobara bhejiye — "
+    "topic wahi rakho, main wahi se research kar dunga."
+)
+_LLM_CALL_LOCK = threading.Lock()
+
+
+class RateLimitExhausted(RuntimeError):
+    """429 persisted past all retries. str() is user-safe Hinglish;
+    the raw provider error (org id, limits) is never shown in UI."""
+
+    def __init__(self, message: str = RATE_LIMIT_USER_MESSAGE):
+        super().__init__(message)
+        self.user_message = message
+
+
+def user_facing_error(exc: BaseException) -> str:
+    """Clean chat message for any failure — no raw error dump."""
+    if isinstance(exc, RateLimitExhausted) or _is_rate_limit(exc):
+        return RATE_LIMIT_USER_MESSAGE
+    return ("⚠️ Kuch gadbad ho gayi, jawab nahi ban paya. "
+            "Thodi der mein dobara try kijiye.")
+
+
+def _is_rate_limit(exc: BaseException) -> bool:
+    if getattr(exc, "status_code", None) == 429:
+        return True
+    if getattr(getattr(exc, "response", None), "status_code", None) == 429:
+        return True
+    code = str(getattr(exc, "code", "") or "").lower()
+    if "rate_limit" in code:
+        return True
+    msg = str(exc).lower()
+    return ("429" in msg and ("rate limit" in msg or "tokens per minute" in msg
+            or "rate_limit" in msg)) or "rate_limit_exceeded" in msg
+
+
+def _provider_wait_seconds(exc: BaseException) -> float | None:
+    """Provider-stated wait: retry-after header/attr, else the
+    'Please try again in 764.999ms / 7.5s / 1m30s' in the message."""
+    for holder in (exc, getattr(exc, "response", None)):
+        if holder is None:
+            continue
+        for attr in ("retry_after", "retry-after"):
+            val = getattr(holder, attr, None)
+            try:
+                if val is not None:
+                    return float(val)
+            except (TypeError, ValueError):
+                pass
+        headers = getattr(holder, "headers", None) or {}
+        try:
+            val = headers.get("retry-after") or headers.get("Retry-After")
+            if val is not None:
+                return float(val)
+        except (TypeError, ValueError, AttributeError):
+            pass
+    msg = str(exc)
+    m = re.search(r"try again in\s+([0-9.]+)\s*ms", msg, re.I)
+    if m:
+        return float(m.group(1)) / 1000.0
+    m = re.search(r"try again in\s+(?:([0-9.]+)\s*m(?:in)?)?\s*([0-9.]+)?\s*s", msg, re.I)
+    if m and (m.group(1) or m.group(2)):
+        return float(m.group(1) or 0) * 60 + float(m.group(2) or 0)
+    m = re.search(r"retry[- ]after[:= ]+([0-9.]+)", msg, re.I)
+    if m:
+        return float(m.group(1))
+    return None
+
+
+def _retry_wait(exc: BaseException, attempt: int) -> float:
+    try:
+        base = float(os.getenv("LLM_RETRY_BASE_S", "2"))
+    except ValueError:
+        base = 2.0
+    backoff = base * (2 ** attempt)
+    wait = max(_provider_wait_seconds(exc) or 0.0, backoff)
+    wait += random.uniform(0, 0.5 * backoff)  # jitter, de-synchronise
+    return min(wait, 65.0)  # TPM window resets within a minute
+
+
+def truncate_middle(text: str, max_chars: int) -> str:
+    """Cap prompt size keeping head+tail (findings head = best
+    sources; tail = judge feedback / draft end)."""
+    text = str(text or "")
+    if max_chars <= 0 or len(text) <= max_chars:
+        return text
+    marker = "\n…[truncated to fit token budget]…\n"
+    keep = max_chars - len(marker)
+    head = keep * 2 // 3
+    return text[:head] + marker + text[-(keep - head):]
+
+
+def _bound(llm, max_tokens: int):
+    """llm with an output cap bound, when the model supports bind().
+    Google names it max_output_tokens, everyone else max_tokens."""
+    bind = getattr(llm, "bind", None)
+    if not callable(bind) or not max_tokens:
+        return llm
+    param = ("max_output_tokens"
+             if getattr(llm, "_provider", "") == "google" else "max_tokens")
+    try:
+        return bind(**{param: int(max_tokens)})
+    except Exception:
+        return llm
+
+
+def ask_llm(llm: BaseChatModel, system: str, user: str,
+            call_type: str = "worker",
+            max_tokens: int | None = None) -> str:
+    """One system+user round trip, returning clean plain text.
+
+    Sequential (lock), output-capped, prompt-truncated, and 429s are
+    retried with backoff+jitter honouring the provider wait. Raises
+    RateLimitExhausted (user-safe message) when retries run out;
+    other errors propagate unchanged.
+    """
+    cap = max_tokens or MAX_TOKENS_BY_CALL.get(
+        call_type, MAX_TOKENS_BY_CALL["worker"])
+    budget = PROMPT_CHAR_BUDGET.get(call_type, PROMPT_CHAR_BUDGET["worker"])
+    system = truncate_middle(system, max(800, budget // 3))
+    user = truncate_middle(user, max(800, budget - len(system)))
+    messages = [SystemMessage(content=system), HumanMessage(content=user)]
+    bound = _bound(llm, cap)
+    try:
+        max_retries = max(0, int(os.getenv("LLM_MAX_RETRIES", "4")))
+    except ValueError:
+        max_retries = 4
+    attempt = 0
+    while True:
+        try:
+            with _LLM_CALL_LOCK:  # sequential, never burst the TPM window
+                response = bound.invoke(messages)
+            break
+        except Exception as exc:
+            if not _is_rate_limit(exc):
+                raise
+            if attempt >= max_retries:
+                raise RateLimitExhausted() from exc
+            time.sleep(_retry_wait(exc, attempt))
+            attempt += 1
     text = extract_text(getattr(response, "content", response))
     if text.strip():
         return text
@@ -415,7 +595,7 @@ def _fallback_classify(text: str) -> dict:
             "original_intent": "research_task"}
 
 
-def classify_intent(text: str, llm=None) -> dict:
+def classify_intent(text: str, llm=None, classifier_llm=None) -> dict:
     """Primary router: LLM judges intent. Returns
     {intent, confidence, reason, reply, source}.
 
@@ -436,11 +616,16 @@ def classify_intent(text: str, llm=None) -> dict:
                 "reason": "obvious injection/secret request",
                 "reply": refusal, "source": "deterministic",
                 "low_confidence": False, "original_intent": "injection"}
-    if llm is None:
+    if llm is None and classifier_llm is None:
         return _fallback_classify(raw)
+    # Groq: route with the small 20b model, not the 120b worker model.
+    effective = classifier_llm or _classifier_llm_or(llm)
     try:
         data = _parse_classifier_json(
-            ask_llm(llm, _CLASSIFIER_SYSTEM, raw[:2000]))
+            ask_llm(effective, _CLASSIFIER_SYSTEM, raw[:2000],
+                    call_type="classifier"))
+    except RateLimitExhausted:
+        raise  # clean message to user; do not fall through to research
     except Exception:
         return _fallback_classify(raw)
     if not data or data.get("intent") not in INTENTS:
@@ -524,23 +709,30 @@ def describe_provider() -> tuple[str, str]:
     return provider, model
 
 
-def get_llm(temperature: float = 0.2) -> BaseChatModel:
-    """Return a chat model based on whichever provider is configured."""
+def get_llm(temperature: float = 0.2, model: str | None = None,
+            max_tokens: int | None = None) -> BaseChatModel:
+    """Return a chat model based on whichever provider is configured.
+    model/max_tokens override the env/default (classifier uses both)."""
     provider = _detect_provider()
+    cap = {"max_tokens": max_tokens} if max_tokens else {}
 
     if provider == "google":
         if not os.getenv("GOOGLE_API_KEY"):
             raise RuntimeError("LLM_PROVIDER=google but GOOGLE_API_KEY is not set in .env.")
         from langchain_google_genai import ChatGoogleGenerativeAI
 
-        return ChatGoogleGenerativeAI(model=_model("google"), temperature=temperature)
+        llm = ChatGoogleGenerativeAI(model=model or _model("google"), temperature=temperature, **({"max_output_tokens": max_tokens} if max_tokens else {}))
+        llm._provider = provider
+        return llm
 
     if provider == "groq":
         if not os.getenv("GROQ_API_KEY"):
             raise RuntimeError("LLM_PROVIDER=groq but GROQ_API_KEY is not set in .env.")
         from langchain_groq import ChatGroq
 
-        return ChatGroq(model=_model("groq"), temperature=temperature)
+        llm = ChatGroq(model=model or _model("groq"), temperature=temperature, **cap)
+        llm._provider = provider
+        return llm
 
     if provider == "nvidia":
         api_key = os.getenv("NVIDIA_NIM_API_KEY")
@@ -548,12 +740,14 @@ def get_llm(temperature: float = 0.2) -> BaseChatModel:
             raise RuntimeError("LLM_PROVIDER=nvidia but NVIDIA_NIM_API_KEY is not set in .env.")
         from langchain_openai import ChatOpenAI
 
-        return ChatOpenAI(
-            model=_model("nvidia"),
+        llm = ChatOpenAI(
+            model=model or _model("nvidia"),
             api_key=api_key,
             base_url=NVIDIA_BASE_URL,
-            temperature=temperature,
+            temperature=temperature, **cap,
         )
+        llm._provider = provider
+        return llm
 
     if provider == "azure":
         if not (os.getenv("AZURE_OPENAI_API_KEY") and os.getenv("AZURE_OPENAI_ENDPOINT")):
@@ -563,19 +757,62 @@ def get_llm(temperature: float = 0.2) -> BaseChatModel:
             )
         from langchain_openai import AzureChatOpenAI
 
-        return AzureChatOpenAI(
-            azure_deployment=os.getenv("LLM_MODEL")
+        llm = AzureChatOpenAI(
+            azure_deployment=model or os.getenv("LLM_MODEL")
             or os.getenv("AZURE_OPENAI_DEPLOYMENT", "gpt-4o-mini"),
             api_version=os.getenv("AZURE_OPENAI_API_VERSION", "2024-10-21"),
-            temperature=temperature,
+            temperature=temperature, **cap,
         )
+        llm._provider = provider
+        return llm
 
     # openai
     if not os.getenv("OPENAI_API_KEY"):
         raise RuntimeError("LLM_PROVIDER=openai but OPENAI_API_KEY is not set in .env.")
     from langchain_openai import ChatOpenAI
 
-    return ChatOpenAI(
-        model=_model("openai"),
-        temperature=temperature,
+    llm = ChatOpenAI(
+        model=model or _model("openai"),
+        temperature=temperature, **cap,
     )
+    llm._provider = provider  # ask_llm picks the right cap param name
+    return llm
+
+
+# ---------------------------------------------------------- classifier LLM
+GROQ_CLASSIFIER_DEFAULT = "openai/gpt-oss-20b"
+_classifier_cache: dict = {}
+
+
+def classifier_model_name() -> str:
+    return (os.getenv("GROQ_CLASSIFIER_MODEL") or "").strip() \
+        or GROQ_CLASSIFIER_DEFAULT
+
+
+def get_classifier_llm():
+    """Small/fast model for intent routing. Groq free tier: 20b
+    (own, roomier TPM bucket) instead of the 120b worker model,
+    capped at 200 output tokens. Other providers: same provider,
+    capped. Cached per (provider, model)."""
+    provider = _detect_provider()
+    model = classifier_model_name() if provider == "groq" else None
+    key = (provider, model)
+    if key not in _classifier_cache:
+        _classifier_cache[key] = get_llm(
+            temperature=0, model=model,
+            max_tokens=MAX_TOKENS_BY_CALL["classifier"])
+    return _classifier_cache[key]
+
+
+def _classifier_llm_or(fallback):
+    """Classifier model when a real provider is configured; the
+    caller's llm otherwise (tests pass mocks with no env keys —
+    they must keep classifying through the mock)."""
+    try:
+        _detect_provider()
+    except Exception:
+        return fallback
+    try:
+        return get_classifier_llm()
+    except Exception:
+        return fallback

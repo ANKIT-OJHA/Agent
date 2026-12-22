@@ -26,7 +26,7 @@ from dotenv import load_dotenv
 
 load_dotenv()  # read .env if present, before llm.py checks env vars
 
-from llm import classify_intent, describe_provider  # noqa: E402
+from llm import classify_intent, describe_provider, user_facing_error  # noqa: E402
 from personal_graph import PersonalAgent  # noqa: E402
 from ui_format import format_result  # noqa: E402
 
@@ -152,7 +152,7 @@ if prompt:
                     "sources": view["sources"], "details": view["details"],
                 })
             except Exception as exc:  # keep the chat alive on any failure
-                reply = f"⚠️ Kuch gadbad ho gayi: `{exc}`"
+                reply = user_facing_error(exc)  # never dump raw provider errors
                 st.markdown(reply)
                 st.session_state.messages.append(
                     {"role": "assistant", "content": reply})

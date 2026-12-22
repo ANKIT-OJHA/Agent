@@ -62,8 +62,8 @@ _SYSTEM_PROMPT = (
 
 
 def _ask(llm: BaseChatModel, system: str, user: str) -> str:
-    response = llm.invoke([SystemMessage(content=system), HumanMessage(content=user)])
-    return response.content if isinstance(response.content, str) else str(response.content)
+    from llm import ask_llm  # retry/caps/sequential, shared with all agents
+    return ask_llm(llm, system, user, call_type="critic")
 
 
 def _parse_critique(raw: str) -> Critique:

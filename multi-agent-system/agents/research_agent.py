@@ -27,9 +27,10 @@ from tools.search import search_web
 SearchFn = Callable[[str, int], list[dict]]
 
 
-def _ask(llm: BaseChatModel, system: str, user: str) -> str:
-    response = llm.invoke([SystemMessage(content=system), HumanMessage(content=user)])
-    return response.content if isinstance(response.content, str) else str(response.content)
+def _ask(llm: BaseChatModel, system: str, user: str,
+         call_type: str = "worker") -> str:
+    from llm import ask_llm  # retry/caps/sequential, shared with all agents
+    return ask_llm(llm, system, user, call_type=call_type)
 
 
 def _parse_sub_questions(raw: str, topic: str) -> list[str]:
@@ -88,7 +89,7 @@ class ResearchAgent:
             "You are a research planner. Given a topic, break it into "
             "3-5 focused sub-questions that together cover the topic. "
             'Reply with ONLY a JSON list of strings, e.g. ["q1", "q2"].',
-            f"Topic: {topic}",
+            f"Topic: {topic}", call_type="planner",
         )
         sub_questions = _parse_sub_questions(raw, topic)
         return {
@@ -121,7 +122,7 @@ class ResearchAgent:
                     Source(
                         title=hit.get("title", ""),
                         url=url,
-                        snippet=hit.get("snippet", ""),
+                        snippet=str(hit.get("snippet", ""))[:350],
                         query=question,
                     )
                 )
@@ -151,7 +152,7 @@ class ResearchAgent:
             f"Topic: {state['topic']}\n\nSub-questions:\n"
             + "\n".join(f"- {q}" for q in state.get("sub_questions", []))
             + f"\n\nFindings:\n{state.get('findings', '(no sources found)')}"
-            + _revision_note(state),
+            + _revision_note(state), call_type="script",
         )
         return {
             "report": report,

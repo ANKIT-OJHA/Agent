@@ -46,7 +46,7 @@ def _english_query(llm, topic: str) -> str:
         "Turn the user's Hindi/Hinglish/English request into ONE short "
         "English web-search query (max 8 words) capturing its theme. "
         "Reply with only the query.",
-        topic)
+        topic, call_type="query")
     q = re.sub(r"\s+", " ", (raw or "")).strip().strip('"')[:120]
     return q if len(q) >= 5 else topic[:120]
 
@@ -81,8 +81,9 @@ class WorkerAgents:
                     continue
                 seen.add(url)
                 sources.append({"title": hit.get("title", ""), "url": url,
-                                "snippet": hit.get("snippet", ""),
+                                "snippet": str(hit.get("snippet", ""))[:350],
                                 "query": query, "platform": platform})
+        sources = sources[:8]  # token budget: best/first evidence only
         findings = "\n\n".join(
             f"[{i}] ({s['platform']}) {s['title']}\nURL: {s['url']}\n{s['snippet']}"
             for i, s in enumerate(sources, 1)) or (
@@ -106,7 +107,7 @@ class WorkerAgents:
             "\"backup_topics\":[\"...\",\"...\"]}. Topic must be filmable "
             "as one video, suited to the user's channel/audience, and "
             "grounded in the findings (cite like [1]).",
-            f"User request: {state['topic']}\n\nFindings:\n{state.get('findings','')}")
+            f"User request: {state['topic']}\n\nFindings:\n{state.get('findings','')}", call_type="topic_picker")
         data = parse_json(raw)
         if not isinstance(data, dict) or not data.get("picked_topic"):
             data = {"picked_topic": state["topic"], "why": "Fallback: user request itself.", "backup_topics": []}
@@ -138,6 +139,6 @@ class WorkerAgents:
         draft = ask_llm(self.llm, system,
             f"User request: {state['topic']}\nPicked topic: {state.get('picked_topic','')}\n"
             f"Why: {state.get('topic_why','')}\n\nFindings:\n{state.get('findings','')}"
-            + (f"\n\nJudge feedback to fix:\n{feedback}" if feedback else ""))
+            + (f"\n\nJudge feedback to fix:\n{feedback}" if feedback else ""), call_type="script")
         return {"draft": draft, "report": draft,
                 "messages": [HumanMessage(content="[script_writer] draft written")]}

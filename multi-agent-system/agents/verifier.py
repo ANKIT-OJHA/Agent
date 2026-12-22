@@ -17,7 +17,7 @@ class VerifierAgent:
             "You verify a draft against the assigned tasks. Reply ONLY JSON: "
             '{"passed":true/false,"issues":["..."]}. Check: every task done, '
             "hook/structure present (video), completeness, no placeholders.",
-            f"Tasks: {state.get('tasks')}\nPicked topic: {state.get('picked_topic')}\n\nDraft:\n{state.get('draft','')}")
+            f"Tasks: {state.get('tasks')}\nPicked topic: {state.get('picked_topic')}\n\nDraft:\n{state.get('draft','')}", call_type="verifier")
         data = parse_json(raw)
         if not isinstance(data, dict) or "passed" not in data:
             draft = state.get("draft", "")
@@ -44,7 +44,7 @@ class CredibilityAgent:
             "You check credibility: list factual claims in the draft NOT "
             "supported by the findings. Reply ONLY JSON: "
             '{"unsupported_claims":["..."]}. Empty list if all supported.',
-            f"Findings:\n{state.get('findings','')}\n\nDraft:\n{state.get('draft','')}")
+            f"Findings:\n{state.get('findings','')}\n\nDraft:\n{state.get('draft','')}", call_type="credibility")
         data = parse_json(raw)
         unsupported = as_str_list(data.get("unsupported_claims")) if isinstance(data, dict) else []
         # Score is anchored to relevant evidence, never to raw hit count:
