@@ -14,7 +14,29 @@ Rules:
 from __future__ import annotations
 
 CLEAN_INTENTS = {"greeting", "capability", "direct_question",
-                 "clarify", "injection"}
+                 "clarify", "injection", "followup_show"}
+
+
+def artifact_context(state: dict) -> str | None:
+    """One clean line: current stored work in this conversation."""
+    art = (state or {}).get("artifact") or {}
+    if not art.get("script"):
+        # Derive from raw state (older states without artifact view).
+        script = ((state or {}).get("script") or "").strip()
+        if not script:
+            return None
+        art = {"title": script.splitlines()[0].strip(" #*-")[:90],
+               "sources": len(state.get("sources") or []),
+               "review_verdict": (state.get("review") or {}).get("verdict", ""),
+               "video_status": (state.get("video") or {}).get("status", "")}
+    bits = [f"📌 Current script: {art.get('title', '')}"]
+    if art.get("review_verdict"):
+        bits.append(f"review: {art['review_verdict']}")
+    if art.get("sources"):
+        bits.append(f"{art['sources']} sources")
+    if art.get("video_status"):
+        bits.append(f"video: {art['video_status']}")
+    return " • ".join(bits)
 
 
 def is_clean_reply(state: dict) -> bool:
@@ -41,18 +63,32 @@ def format_result(state: dict) -> dict:
     expander — never the main message.
     """
     state = state or {}
-    reply = (state.get("report") or state.get("reply")
+    context = artifact_context(state)
+    if is_clean_reply(state):
+        # Current turn's reply first — stored script/report must not
+        # leak into a greeting/clarify answer.
+        reply = (state.get("reply") or state.get("question_for_user")
+                 or state.get("report") or "(koi jawab nahi bana)")
+        return {"reply": reply, "sources": [], "details": None,
+                "clean": True, "video": None, "context": context}
+    reply = (state.get("reply") if str(state.get("route", ""))
+             .startswith("followup") and state.get("reply")
+             else state.get("report") or state.get("reply")
              or state.get("draft") or state.get("question_for_user")
              or "(koi jawab nahi bana)")
-    if is_clean_reply(state):
-        return {"reply": reply, "sources": [], "details": None,
-                "clean": True}
+    if state.get("last_action") == "review" and state.get("review"):
+        r = state["review"]
+        reply = (f"🛡️ Review ho gaya — verdict: {r.get('verdict')} "
+                 f"({r.get('claims_supported', 0)}/"
+                 f"{r.get('claims_total', 0)} claims supported).\n\n"
+                 + reply)
     details = []
     decision = state.get("supervisor_decision") or {}
     if decision:
         details.append(
             f"🧭 Supervisor: {decision.get('intent')} "
-            f"(conf {decision.get('confidence')}) -> delegate")
+            f"(conf {decision.get('confidence')}) -> "
+            f"{state.get('route', 'delegate')}")
     for t in state.get("tasks", []) or []:
         details.append(f"- {t.get('worker')}: {t.get('instruction', '')}")
     if state.get("eval_criteria"):
@@ -65,8 +101,16 @@ def format_result(state: dict) -> dict:
                if state.get("sources_dropped") else ""))
     if state.get("picked_topic"):
         details.append(f"🎯 Topic picked: {state['picked_topic']}")
+    r = state.get("review") or {}
+    if r:
+        details.append(
+            f"🛡️ Review agent: {r.get('verdict')} "
+            f"({r.get('claims_supported', 0)}/{r.get('claims_total', 0)} "
+            f"claims source se supported)")
+        details += [f"- 🚫 {c.get('verdict')}: {c.get('claim', '')[:110]}"
+                    for c in r.get("flagged", [])]
     v = state.get("verification") or {}
-    if v:
+    if v and not r:
         details.append(f"✅ Verifier: {'passed' if v.get('passed') else 'issues mile'}")
         details += [f"- ⚠️ {i}" for i in v.get("issues", [])]
     c = state.get("credibility") or {}
@@ -77,5 +121,23 @@ def format_result(state: dict) -> dict:
     j = state.get("judgement") or {}
     if j:
         details.append(f"⚖️ Judge: {j.get('verdict')} (avg {j.get('average')}/10)")
+    video = state.get("video") or {}
+    video_view = None
+    if video:
+        vv = video.get("verification") or {}
+        details.append(f"🎬 Video: {video.get('status')} "
+                       f"(verifier: {vv.get('verdict', '—')})")
+        details += [f"- ⚠️ {i}" for i in vv.get("issues", [])]
+        # Clean surface: video player ya scene pack, machinery nahi.
+        video_view = {"status": video.get("status"),
+                      "status_reason": video.get("status_reason", ""),
+                      "video_path": video.get("video_path"),
+                      "pack_md": video.get("pack_md"),
+                      "scenes": video.get("scenes", []),
+                      "total_duration_s": video.get("total_duration_s")}
+    if state.get("needs_user_input") and state.get("question_for_user") \
+            and state["question_for_user"] not in reply:
+        reply = reply + "\n\n" + state["question_for_user"]
     return {"reply": reply, "sources": state.get("sources") or [],
-            "details": details, "clean": False}
+            "details": details, "clean": False, "video": video_view,
+            "context": context}

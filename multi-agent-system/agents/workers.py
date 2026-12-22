@@ -122,7 +122,8 @@ class WorkerAgents:
                      "bina saboot ke script/report nahi bana raha. Topic ko "
                      "thoda aur saaf ya dusre shabdon mein likh kar bhejiye, "
                      "main dobara research karunga.")
-            return {"draft": draft, "report": draft, "needs_user_input": True,
+            return {"draft": draft, "report": draft, "script": "",
+                    "needs_user_input": True,
                     "messages": [HumanMessage(content="[script_writer] abstained — no relevant sources")]}
         feedback = state.get("judge_feedback", "")
         is_video = state.get("task_type") == "video_topic"
@@ -136,9 +137,13 @@ class WorkerAgents:
             if is_video else
             "Write a clear final answer/report using ONLY the findings, "
             "citing sources [1] style. Say plainly if evidence is thin.")
+        previous = (state.get("script") or "").strip()
         draft = ask_llm(self.llm, system,
             f"User request: {state['topic']}\nPicked topic: {state.get('picked_topic','')}\n"
             f"Why: {state.get('topic_why','')}\n\nFindings:\n{state.get('findings','')}"
-            + (f"\n\nJudge feedback to fix:\n{feedback}" if feedback else ""), call_type="script")
-        return {"draft": draft, "report": draft,
+            + (f"\n\nPrevious script (revise THIS, do not invent a new "
+               f"topic):\n{previous}" if previous and feedback else "")
+            + (f"\n\nFeedback to fix:\n{feedback}" if feedback else ""),
+            call_type="script")
+        return {"draft": draft, "report": draft, "script": draft,
                 "messages": [HumanMessage(content="[script_writer] draft written")]}

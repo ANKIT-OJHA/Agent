@@ -11,6 +11,13 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from personal_graph import PersonalAgent
 from research_harness import ResearchHarness
 
+def review_reply(user):
+    import json as _json
+    n = user.count("Claim ")
+    return _json.dumps({"claims": [{"i": i + 1, "verdict": "supported",
+                                    "reason": "snippet says so"}
+                                   for i in range(n)]})
+
 class Resp:
     def __init__(self, c): self.content = c
 
@@ -20,7 +27,7 @@ class CountingLLM:
         self.roles = []
     def invoke(self, messages):
         system, user = messages[0].content, messages[1].content
-        low = user.lower()
+        low = user.lower().split("user message:")[-1].strip()
         if "intent classifier" in system:
             self.roles.append("classifier")
             if "capability" in low or "kya kar sakte" in low:
@@ -49,10 +56,10 @@ class CountingLLM:
             self.roles.append("script_writer")
             return Resp("Hook: Cheenti ne kya sikhaya? Kids animal moral stories trend hain [1]. "
                         "Animal moral stories mehnat sikhati hain [2]. Hindi moral stories chalti hain [3]. Payoff!")
+        if "independent review agent" in system.lower():
+            self.roles.append("review"); return Resp(review_reply(user))
         if "verify a draft" in system or "discrepancy" in system:
             self.roles.append("verifier"); return Resp('{"passed":true,"issues":[],"unsupported_claims":[]}')
-        if "credibility" in system:
-            self.roles.append("credibility"); return Resp('{"unsupported_claims":[]}')
         if "judge" in system.lower():
             self.roles.append("judge"); return Resp('{"scores":[{"criterion":"a","score":9,"reason":"ok"}],"feedback":""}')
         return Resp("ok")
@@ -66,8 +73,7 @@ RELEVANT = [
      "snippet": "moral stories hindi kids animal"},
 ]
 WORKER_ROLES = {"orchestrator", "planner", "platform_research",
-                "topic_picker", "script_writer", "verifier",
-                "credibility", "judge"}
+                "topic_picker", "script_writer", "review", "judge"}
 
 def make_agent():
     llm = CountingLLM()
@@ -102,6 +108,7 @@ def test_research_delegates():
     out = agent.run("kids channel ke liye video topic chahiye")
     assert out["delegated"] and out["route"] == "delegate"
     assert "orchestrator" in llm.roles and "script_writer" in llm.roles
+    assert "review" in llm.roles  # authenticity review hamesha chalta hai
     assert searches and out["sources"]
 
 def test_low_confidence_interrupt_and_resume():

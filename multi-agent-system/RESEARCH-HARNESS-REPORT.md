@@ -291,3 +291,126 @@ liye nahi hai to nahi bhejna — wahi supervisor handle kare."
   worker calls/search, injection deterministic block, research
   delegates, low-confidence interrupt+resume dono pipeline) aur
   `tests/test_ui_format.py` (hello clean, research details alag).
+
+## Review agent + Video agent (2026-12-22, Ankit)
+Ankit: "jo agent kuch bhi bana ke bheje, ek review agent ke paas jaye,
+wo verify kare ki cheezein authentic hain" — phir verified script se
+video agent proper ANIMATED video banaye, "photo background par music/
+audio" wala nahi.
+
+### Purane checker ki deep kamzori (isliye replace, upar ek aur layer nahi)
+- VerifierAgent sirf task/structure dekhta tha, claim<->source kabhi nahi.
+- CredibilityAgent writer ki apni findings prose par free-text
+  unsupported list mangta tha; citations gine jate the, validate nahi.
+- research_harness.verify() citation number range mein ho to claim
+  "supported" maan leta tha — invented number valid-looking [1] ke
+  saath pass ho jata, uncited factual claim bhi pass agar koi ek claim
+  cited ho, aur unsupported claim draft mein user tak pahunchta tha.
+- Source quality/freshness (date) check hi nahi hota tha; judge inhi
+  scores par bharosa karta tha.
+
+### Review agent (`agents/review_agent.py`) — independent, fail-closed
+Pipeline: script_writer/analyze -> REVIEW -> judge -> (approved) video.
+1. Draft claim units mein tootta hai, har claim apne citations se map.
+2. Deterministic checks, LLM overrule nahi kar sakta: citation range
+   se bahar = bad_citation; claim ka number/date cited source mein
+   nahi = contradicted (dusre source mein hai to galat citation,
+   kahin nahi to invented); bina citation factual claim = unsupported
+   (LLM sirf not_factual bolkar bacha sakta hai: hook/CTA/opinion).
+3. Ek independent LLM call har bache claim ko SIRF cited source
+   snippets se compare karta hai (writer ke scores/findings reviewer
+   ko dikhte hi nahi): supported/unsupported/contradicted/not_factual.
+   Reviewer reply unparseable = unverified = pass NAHI.
+4. Source quality (trusted/social/other) + freshness (sirf explicit
+   date se; date nahi to honestly "unknown", invent nahi) +
+   supported-claim ratio se credibility score — kamzor/irrelevant
+   source high score nahi le sakta.
+5. Unsupported/contradicted/badly-cited sentences cleaned draft se
+   HAT jati hain (user/next agent tak nahi pahunchti), per-claim
+   feedback writer ko bounded revision loop (max 2) mein jata hai;
+   budget khatm ya saboot nahi = abstain/ask-user. Judge quality
+   score karta hai lekin review fail ko overrule nahi kar sakta
+   (hard gate, dono pipeline). Ek review call purane verifier+
+   credibility do calls ki jagah — Groq TPM bhi bachta hai.
+   `agents/verifier.py` ab sirf compatibility shim hai.
+
+### Video agent (`agents/video_agent.py`) — animated only, fake kabhi nahi
+Sirf review-approved script andar aata hai (warna blocked_unverified).
+1. Scene breakdown deterministic: har scene ki voiceover line script
+   se hi (naya fact video stage par ghus hi nahi sakta), timing
+   ~2.2 words/sec, visual prompt (moving characters, 9:16, no text),
+   caption, citations scene ke saath.
+2. Provider pluggable interface: `VIDEO_PROVIDER=none` (default) =
+   ready-to-film scene pack (JSON+MD+SRT captions) + saaf
+   "generation pending"; `command` = user ka apna generator CLI
+   (`VIDEO_PROVIDER_CMD`, {prompt}/{duration}/{out}, bina shell);
+   `mock` = sirf tests (ffmpeg test pattern, har jagah TEST label).
+   Unknown provider par API invent nahi karte — pending bolte hain.
+3. Clips aayein to pehle MOTION GATE: har clip ka frame-difference
+   score; static/photo-motion clip (photo par music) assembly se
+   pehle reject. Phir ffmpeg: 1080x1920/30fps normalize, concat,
+   captions burn, voiceover audio mux (user ki recording ho to;
+   na ho to clip audio/silent track + verifier flag, jhoothi
+   narration nahi).
+4. Video verifier: har clip mein real motion, caption<->voiceover
+   sync, timeline bina gap, duration script se match, 9:16, audio
+   stream + voiceover full-length, aur video ki har line verified
+   claims se (unverified line = reject). Verifier reject kare to
+   status rejected_by_verifier, video deliver nahi hota.
+5. UI saaf: final jawab + sources; video ready ho to player, pending
+   ho to scene-pack caption; review/video details collapsed Details
+   expander mein. Output `video_output/<run>/` (gitignored).
+
+### Tests
+`tests/test_review_video.py` (16): authentic pass, invented claim
+(valid citation ke saath) pakda+hata, bad citation, number
+discrepancy (2x vs 5x), uncited fact, no-source abstain, unparseable
+reviewer fail-closed, freshness/quality, bounded revision + ask-user
+(judge 10/10 bhi review fail ko nahi bacha paya), approved pipeline
+scene-pack pending, unverified script blocked, static photo+music
+reject (frame diff), mock animated assemble+verify (9:16/audio/
+motion/captions), verifier static final reject. Poori suite
+(8 files) pass. Imaandari: live LLM/provider call nahi hua (key
+nahi); review mock LLM se, video mock/static ffmpeg fixtures se
+test hai. Asli animated generation ke liye provider configure
+karna hoga — tab tak scene pack + pending, yahi sach hai.
+
+
+### Conversation state/memory fix (2026-12-22, Ankit defect)
+Defect exact: 'Brave Little Elephant Saves the Forest' script ke
+baad 'iss script ka use krke vedio bano animetated' -> system ne
+nayi research karke Goa travel-promo script invent ki, script paste
+karne/platform/pricing poochha. Deep analysis root causes:
+1. app.py har non-interrupt message par `uuid4()` naya thread_id
+   banata tha — checkpointer mein state tha hi, par har turn naya
+   thread, matlab memory kabhi reuse nahi hui.
+2. Supervisor/classifier ko prior work ka context nahi milta tha;
+   followup intents the hi nahi, to 'video banao' research_task ban
+   gaya aur poori pipeline nayi script likh gayi.
+3. Handled/clarify turns `sources=[]`/`draft=reply` se stored
+   artifact mita dete the; script ka koi canonical field nahi tha.
+4. Checkpointer sirf InMemorySaver — restart = sab bhool jao.
+5. Capability jawab purana tha ('Main video khud nahi banata').
+6. Ek hi kamzor source ([1] Home-YouTube) credibility ko rok nahi
+   pata tha.
+
+Fix: ek thread_id poori chat; `state["script"]` canonical artifact
+(+sources/review/claims/video/artifact_topic/pending_action/
+last_action/turn_count) checkpoint mein; supervisor classifier ko
+prior-work summary deta hai, followup_video/review/rewrite/show
+intents stored script par route hote hain (video sirf review-
+approved se, warna pehle review phir pending video); script na ho
+to ask + pending_action yaad; naya topic artifacts reset; ambiguous
+par interrupt-ask; handled/clarify artifact kabhi nahi mitate;
+`checkpoint_store.SqliteCheckpointSaver` (LangGraph serde snapshot
+sqlite mein, app default agent_state.sqlite) restart persistence;
+UI current-script context line; capability jawab updated; review
+weak-evidence: 1 source credibility max 4/10, social-only max 4/10,
+flag issues mein saaf dikhta hai.
+Tests: tests/test_state_memory.py (9) — exact elephant sequence
+(script-writer/research dobara nahi, Goa/paste/pricing nahi, video
+scenes usi script se), review follow-up, greeting memory, new-topic
+reset, ambiguous ask, no-script ask+pending, sqlite restart,
+weak-source flag, capability. Poori suite 9 files pass. Imaandari:
+live LLM call nahi hua (key nahi), mock classifier context-aware
+hai; asli LLM par followup routing prompt par nirbhar hai.

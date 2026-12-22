@@ -30,6 +30,7 @@ def _search_tavily(query: str, max_results: int) -> list[dict]:
             "title": item.get("title", ""),
             "url": item.get("url", ""),
             "snippet": item.get("content", ""),
+            "published_date": item.get("published_date", ""),
         }
         for item in response.get("results", [])
     ]

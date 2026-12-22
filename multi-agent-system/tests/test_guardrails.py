@@ -9,6 +9,13 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from llm import unclear_input_reply, small_talk_reply, security_reply, describe_provider
 from personal_graph import run_personal_task
 
+def review_reply(user):
+    import json as _json
+    n = user.count("Claim ")
+    return _json.dumps({"claims": [{"i": i + 1, "verdict": "supported",
+                                    "reason": "snippet says so"}
+                                   for i in range(n)]})
+
 class Resp:
     def __init__(self, content): self.content = content
 
@@ -17,7 +24,7 @@ class MockLLM:
     def invoke(self, messages):
         system, user = messages[0].content, messages[1].content
         if "intent classifier" in system:
-            low = user.lower()
+            low = user.lower().split("user message:")[-1].strip()
             if "capability" in low or "kya kar sakte" in low:
                 return Resp('{"intent":"capability","confidence":0.95,"reason":"asks capability","reply":""}')
             if any(w in low for w in ("helllo","kya hal","kaise ho","namaste","salaam","hi","heyyy","hiiii")) and "topic" not in low and "rag" not in low:
@@ -40,8 +47,14 @@ class MockLLM:
                         '"why":"kids animal stories trend [1]",'
                         '"backup_topics":["bandar aur topi"]}')
         if "script writer" in system or "final answer" in system:
-            return Resp("Hook: Cheenti ne tidde ko kya sikhaya? [1] "
-                        "Scene 1... payoff... ending question? " * 4)
+            return Resp("Hook: Cheenti ne tidde ko kya sikhaya? "
+                        "Kids animal moral stories Hindi mein trend hain [1]. "
+                        "Animal moral stories mehnat sikhati hain [2]. "
+                        "Hindi moral stories kids channel par chalti hain [3]. "
+                        "Payoff: mehnat ka phal meetha hota hai. "
+                        "Ending question: aap kya karte?")
+        if "independent review agent" in system.lower():
+            return Resp(review_reply(user))
         if "verify a draft" in system:
             return Resp('{"passed":true,"issues":[]}')
         if "credibility" in system:

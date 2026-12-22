@@ -11,6 +11,13 @@ from llm import CAPABILITY_REPLY, classify_intent
 from research_harness import run_research
 from personal_graph import run_personal_task
 
+def review_reply(user):
+    import json as _json
+    n = user.count("Claim ")
+    return _json.dumps({"claims": [{"i": i + 1, "verdict": "supported",
+                                    "reason": "snippet says so"}
+                                   for i in range(n)]})
+
 class Resp:
     def __init__(self, c): self.content = c
 
@@ -20,7 +27,7 @@ class MockClassifierLLM:
     def invoke(self, messages):
         MockClassifierLLM.calls += 1
         system, user = messages[0].content, messages[1].content
-        low = user.lower()
+        low = user.lower().split("user message:")[-1].strip()
         if "intent classifier" in system:
             if "capability" in low or "kya kar sakte" in low:
                 return Resp('{"intent":"capability","confidence":0.96,"reason":"capability poochha","reply":"invented abilities"}')
@@ -44,6 +51,8 @@ class MockClassifierLLM:
         if "script writer" in system or "research+script" in system:
             return Resp("Hook: Cheenti ne kya sikhaya? Kids animal moral stories trend hain [1]. "
                         "Animal moral stories mehnat sikhati hain [2]. Hindi moral stories chalti hain [3]. Payoff!")
+        if "independent review agent" in system.lower():
+            return Resp(review_reply(user))
         if "verify a draft" in system or "discrepancy" in system:
             return Resp('{"passed":true,"issues":[],"unsupported_claims":[]}')
         if "credibility" in system:

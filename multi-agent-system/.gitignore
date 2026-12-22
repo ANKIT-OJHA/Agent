@@ -3,3 +3,7 @@ __pycache__/
 *.pyc
 .venv/
 report.md
+video_output/
+*.sqlite
+*.sqlite3
+agent_state.sqlite

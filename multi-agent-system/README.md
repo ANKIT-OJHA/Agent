@@ -194,7 +194,8 @@ harness, not a chatbot:
 
 ```
 LLM intent router (classify_intent: greeting | capability | clarify |
-  direct_question | research_task | injection; structured JSON +
+  direct_question | research_task | injection | followup_video |
+  followup_review | followup_rewrite | followup_show; structured JSON +
   confidence, low confidence -> clarify/ask. Intent LLM judge karta
   hai, word list nahi — user kuch bhi type kar sakta hai. Deterministic
   code sirf empty + obvious injection pre-check; word lists sirf
@@ -204,10 +205,17 @@ LLM intent router (classify_intent: greeting | capability | clarify |
   -> planner (sub-questions + English search query)
   -> platform research (web/news/YouTube/X/Instagram, relevance-filtered)
   -> analysis + script draft (every claim cited [n])
-  -> verifier (citation validity + discrepancy vs sources)
-  -> credibility (anchored to relevance + source quality, never hit count)
-  -> judge/evals (sanity caps; unparseable judge never passes)
+  -> REVIEW agent (independent authenticity: har claim cited source
+     snippet se re-check, invented/unsupported/badly-cited claim draft
+     se hat-ta hai, source quality+freshness; fail-closed)
+  -> judge/evals (quality; review fail ko overrule nahi kar sakta)
   -> bounded revision loop (max 2) -> human ask on low confidence
+  -> VIDEO agent (sirf review-approved script: scene breakdown +
+     timing/voiceover/visual prompts/captions -> pluggable provider;
+     provider na ho to ready-to-film scene pack + "generation pending",
+     fake/photo-motion video kabhi nahi -> ffmpeg 9:16 assembly ->
+     video verifier: real motion frame-diff, caption sync, audio
+     full-length, unverified claim reject)
 ```
 
 Output is a structured handoff (`schema_version: 1`): sources, claims
@@ -224,3 +232,29 @@ python tests\test_router.py   # LLM intent router + capability
 ```
 
 Full design report: `RESEARCH-HARNESS-REPORT.md`.
+
+## Conversation state / memory (2026-12-22 fix)
+
+Ankit defect: script banne ke baad "iss script ka use krke vedio
+bano animetated" par system bhool gaya, nayi research karke alag
+script invent kar diya. Root causes: har message par naya
+`thread_id`, supervisor ko prior work ka context hi nahi, aur
+greeting/clarify stored script/sources mita dete the.
+
+Fix: poori chat EK `thread_id` par chalti hai; canonical artifact
+`state["script"]` (+ sources/review/claims/video/artifact_topic)
+checkpoint mein persist hota hai (`checkpoint_store.py` sqlite
+saver, app default `agent_state.sqlite`, restart ke baad bhi yaad).
+Supervisor classifier ko prior-work summary deta hai aur follow-ups
+("is script ka video banao", "isko review karo", "isko chhota
+karo", "script dikhao") seedha video/review/script-writer ko stored
+script ke saath route karta hai — nayi research/script kabhi nahi,
+rewrite sirf jab user bole. Script hi na ho to topic poochhta hai
+aur pending video request yaad rakhta hai. Naya topic purane
+artifacts reset karta hai. Ambiguous ("wahi wala kar do") par
+poochhta hai, guess nahi. UI mein current-script context line
+dikhti hai. Ek kamzor source (sirf [1] Home-YouTube) review mein
+weak-evidence flag + credibility cap ke saath aata hai.
+
+Tests: `python tests/test_state_memory.py` (exact elephant-script
+sequence included).

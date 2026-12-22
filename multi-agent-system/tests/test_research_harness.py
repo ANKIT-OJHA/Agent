@@ -7,6 +7,13 @@ import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from research_harness import run_research
 
+def review_reply(user):
+    import json as _json
+    n = user.count("Claim ")
+    return _json.dumps({"claims": [{"i": i + 1, "verdict": "supported",
+                                    "reason": "snippet says so"}
+                                   for i in range(n)]})
+
 class Resp:
     def __init__(self, c): self.content = c
 
@@ -14,7 +21,7 @@ class MockLLM:
     def invoke(self, messages):
         system, user = messages[0].content, messages[1].content
         if "intent classifier" in system:
-            low = user.lower()
+            low = user.lower().split("user message:")[-1].strip()
             if "capability" in low or "kya kar sakte" in low:
                 return Resp('{"intent":"capability","confidence":0.95,"reason":"asks capability","reply":""}')
             if any(w in low for w in ("helllo","kya hal","kaise ho","namaste","salaam","hi","heyyy","hiiii")) and "topic" not in low and "rag" not in low:
@@ -107,7 +114,13 @@ def test_kids_topic_full_pipeline():
     assert out["sources_dropped"] > 0
     assert out["claims"] and any(c["supported"] for c in out["claims"])
     assert out["credibility"]["score"] >= 5, out["credibility"]
-    assert out["verdict"] == "approved" and out["next_agent"] == "script_agent"
+    assert out["verdict"] == "approved"
+    # Review ke baad video agent: provider nahi to scene pack pending,
+    # next_agent video_agent (generation ke liye), fake video nahi.
+    assert out["review"]["verdict"] == "approved"
+    assert out["video"]["status"] == "generation_pending"
+    assert out["video"]["video_path"] is None and out["video"]["scenes"]
+    assert out["next_agent"] == "video_agent"
     assert out["schema_version"] == 1 and out["trace"]
     assert out["next_agent_input"]["sources"] == out["sources"]
 

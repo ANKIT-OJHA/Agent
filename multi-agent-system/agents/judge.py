@@ -44,12 +44,17 @@ class JudgeAgent:
             average = min(average, float(cred + 2))
         if not state.get("verification", {}).get("passed", True):
             average = min(average, 6.0)
-        # Hard gates: verifier/credibility failures block a pass.
+        # Hard gates: review/verifier/credibility failures block a pass.
+        # The independent review agent is authoritative on authenticity:
+        # judge scores quality, it can never overrule a failed review.
+        review = state.get("review") or {}
         hard_fail = (not state.get("verification", {}).get("passed", True)
-                     or state.get("credibility", {}).get("score", 10) < 5)
+                     or state.get("credibility", {}).get("score", 10) < 5
+                     or (review and review.get("verdict") != "approved"))
         verdict = "approved" if average >= PASS_MARK and not hard_fail else "needs_revision"
         if hard_fail and verdict != "approved":
-            feedback = (feedback + " Fix verifier/credibility issues first.").strip()
+            feedback = (feedback + " " + (state.get("review_feedback") or
+                        "Fix review/credibility issues first.")).strip()
         return {"judgement": {"scores": scores, "average": average, "verdict": verdict, "feedback": feedback},
                 "verdict": verdict, "judge_feedback": feedback if verdict != "approved" else "",
                 "revision_count": state.get("revision_count", 0) + (0 if verdict == "approved" else 1),
