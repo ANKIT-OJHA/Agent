@@ -22,7 +22,7 @@ from dotenv import load_dotenv
 load_dotenv()  # read .env if present, before llm.py checks env vars
 
 from personal_graph import build_personal_graph as build_graph  # noqa: E402
-from llm import describe_provider, small_talk_reply  # noqa: E402
+from llm import describe_provider, small_talk_reply, unclear_input_reply, security_reply  # noqa: E402
 
 st.set_page_config(
     page_title="Multi-Agent Research Assistant",
@@ -126,16 +126,23 @@ def run_agents(topic: str) -> dict:
                         st.write(f"- {t.get('worker')}: {t.get('instruction','')}")
                     st.write("📏 **Evals:** " + "; ".join(changes.get("eval_criteria", [])))
                 elif node == "platform_research":
-                    st.write(f"🔎 **Platform research**: {len(changes.get('sources', []))} sources (X/YouTube/Instagram/web/news)")
+                    st.write(f"🔎 **Platform research**: {len(changes.get('sources', []))} relevant sources"
+                             + (f" ({changes.get('sources_dropped')} irrelevant dropped)" if changes.get('sources_dropped') else ""))
                 elif node == "topic_picker":
                     st.write(f"🎯 **Topic picked:** {changes.get('picked_topic','')}")
                 elif node == "script_writer":
                     st.write("✍️ **Script writer** ne draft likha...")
                 elif node == "verifier":
-                    st.write(f"✅ **Verifier:** {changes.get('verification', {})}")
+                    v = changes.get('verification', {})
+                    st.write(f"✅ **Verifier:** {'passed' if v.get('passed') else 'issues mile'}")
+                    for issue in v.get('issues', []):
+                        st.write(f"- ⚠️ {issue}")
                 elif node == "credibility":
                     c = changes.get("credibility", {})
-                    st.write(f"🔍 **Credibility:** {c.get('score')}/10, platforms {c.get('platforms')}")
+                    st.write(f"🔍 **Credibility:** {c.get('score')}/10 — {c.get('source_count', 0)} relevant sources"
+                             + (f", {c.get('sources_dropped')} irrelevant dropped" if c.get('sources_dropped') else ""))
+                    for issue in c.get('issues', []) + c.get('unsupported_claims', []):
+                        st.write(f"- ⚠️ {issue}")
                 elif node == "judge":
                     j = changes.get("judgement", {})
                     st.write(f"⚖️ **Judge:** {j.get('verdict')} (avg {j.get('average')}/10)")
@@ -177,7 +184,7 @@ if prompt:
         st.markdown(prompt)
 
     with st.chat_message("assistant"):
-        greeting = small_talk_reply(prompt)
+        greeting = security_reply(prompt) or small_talk_reply(prompt) or unclear_input_reply(prompt)
         if greeting:
             # "HI" etc. is conversation, not a research topic.
             st.markdown(greeting)

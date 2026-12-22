@@ -10,7 +10,7 @@ never dies on bad JSON.
 """
 from __future__ import annotations
 from langchain_core.messages import HumanMessage
-from llm import ask_llm
+from llm import ask_llm, unclear_input_reply, small_talk_reply, security_reply
 from agents._json import parse_json, as_str_list
 
 VIDEO_WORDS = ("video", "youtube", "reel", "shorts", "channel", "script", "topic")
@@ -54,6 +54,14 @@ class OrchestratorAgent:
 
     def orchestrate(self, state: dict) -> dict:
         topic = state["topic"]
+        # Guard FIRST: gibberish/greeting never becomes research tasks.
+        guard = security_reply(topic) or small_talk_reply(topic) or unclear_input_reply(topic)
+        if guard:
+            return {"task_type": "clarification", "goal": "Ask for a clear task",
+                    "tasks": [], "eval_criteria": [], "draft": guard,
+                    "report": guard, "sources": [], "findings": "",
+                    "verdict": "clarification", "needs_user_input": True,
+                    "messages": [HumanMessage(content="[orchestrator] unclear/greeting input — clarification, no research")]}
         raw = ask_llm(self.llm,
             "You are an orchestrator for a PERSONAL assistant (not coding). "
             "You ONLY break the user's task into worker assignments and write "
@@ -68,7 +76,9 @@ class OrchestratorAgent:
         plan = parse_json(raw)
         if not isinstance(plan, dict) or not plan.get("tasks"):
             plan = _fallback(topic)
-        tasks = [t for t in plan.get("tasks", []) if isinstance(t, dict) and t.get("worker")]
+        _known = {"platform_research", "topic_picker", "script_writer"}
+        tasks = [t for t in plan.get("tasks", [])
+                 if isinstance(t, dict) and t.get("worker") in _known]
         if not tasks:
             plan = _fallback(topic); tasks = plan["tasks"]
         criteria = as_str_list(plan.get("eval_criteria"), 6) or _fallback(topic)["eval_criteria"]

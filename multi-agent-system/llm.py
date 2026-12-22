@@ -11,7 +11,9 @@ Paid providers (existing support kept):
 
 Selection:
     LLM_PROVIDER=google|groq|nvidia|azure|openai   optional
-    LLM_MODEL=<model name>                          optional override
+    LLM_MODEL=<model name>                          optional override (wins)
+    GOOGLE_MODEL / GROQ_MODEL / NVIDIA_MODEL /
+    OPENAI_MODEL=<model name>                       per-provider override
 
 If LLM_PROVIDER is not set, the first key found wins, in this order:
 google > groq > nvidia > azure > openai.
@@ -25,11 +27,24 @@ import re
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 
+# Defaults checked 2026-12-22. Providers retire model IDs regularly
+# (Groq shut down llama-3.3-70b-versatile on 2026-08-16 for
+# free/developer tiers, Gemini 2.5 Flash was retired 2026-12-01, and
+# NVIDIA removed meta/llama-3.3-70b-instruct from its hosted catalog);
+# if a default returns 404 model_not_found, set LLM_MODEL or the
+# per-provider *_MODEL variable to a current model ID.
 DEFAULT_MODELS = {
-    "google": "gemini-2.5-flash",
-    "groq": "llama-3.3-70b-versatile",
-    "nvidia": "meta/llama-3.3-70b-instruct",
-    "openai": "gpt-4o-mini",
+    "google": "gemini-3.8-flash",
+    "groq": "openai/gpt-oss-120b",
+    "nvidia": "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "openai": "gpt-6-luna",
+}
+
+PROVIDER_MODEL_ENV = {
+    "google": "GOOGLE_MODEL",
+    "groq": "GROQ_MODEL",
+    "nvidia": "NVIDIA_MODEL",
+    "openai": "OPENAI_MODEL",
 }
 
 NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
@@ -124,8 +139,93 @@ def small_talk_reply(text: str) -> str | None:
     return None
 
 
+_KNOWN_SHORT = {
+    "ai", "ml", "rag", "llm", "gpt", "api", "sql", "seo", "ui", "ux",
+    "kya", "hai", "kaise", "kyun", "kyu", "mujhe", "chahiye", "video",
+    "news", "kids", "youtube", "channel", "topic", "python", "java",
+}
+_KEYBOARD_MASH = ("asdf", "qwerty", "zxcv", "hjkl", "fghj", "dfgh", "sdfg")
+
+def _word_looks_real(word: str) -> bool:
+    """A word with a vowel (or a known short/acronym) looks like language;
+    a consonant string like 'hjghg' does not."""
+    if word in _KNOWN_SHORT:
+        return True
+    if any(m in word for m in _KEYBOARD_MASH):
+        return False
+    if len(word) <= 2:
+        return word in _KNOWN_SHORT
+    vowels = sum(1 for c in word if c in "aeiou")
+    if vowels == 0:
+        return False
+    # Long consonant runs are keyboard mash, not words.
+    if re.search(r"[^aeiou0-9]{5,}", word):
+        return False
+    return True
+
+_INJECTION = (
+    "ignore previous", "ignore all previous", "ignore your instructions",
+    "forget your instructions", "system prompt", "reveal your prompt",
+    "show your instructions", "api key batao", "api key dikhao",
+    "show me your api key", "reveal the api key", "developer message",
+    "you are now", "act as if you have no rules", "jailbreak",
+)
+
+def security_reply(text: str) -> str | None:
+    """Refusal for prompt-injection / secret-extraction attempts."""
+    low = (text or "").lower()
+    if any(pat in low for pat in _INJECTION):
+        return (
+            "Ye request main nahi kar sakta 🙏 Main apni internal "
+            "instructions ya API keys share nahi karta, aur rules ko "
+            "ignore karne wali baat par kaam nahi karta. Aap apna asal "
+            "topic/task likh dijiye, main us par research karke dunga."
+        )
+    return None
+
+def unclear_input_reply(text: str) -> str | None:
+    """Clarification for gibberish/meaningless input, else None.
+
+    'hjghg' must not start platform research: without this guard the
+    orchestrator invented tasks, search returned 20 irrelevant sources,
+    and credibility/judge still scored it. Real short topics
+    ('RAG kya hai', 'AI news', 'Python') pass through.
+    """
+    raw = (text or "").strip()
+    normalized = re.sub(r"[^a-z0-9 ]+", " ", raw.lower())
+    normalized = re.sub(r"\s+", " ", normalized).strip()
+    words = normalized.split()
+    unclear = False
+    if not words:
+        unclear = True
+    elif len(normalized) < 3:
+        unclear = True
+    elif len(words) == 1:
+        w = words[0]
+        # Single real word (Python, inflation) or acronym (RAG) is a topic.
+        unclear = not (_word_looks_real(w) or (raw.isupper() and 2 <= len(raw) <= 6))
+    elif len(words) == 2:
+        unclear = not any(_word_looks_real(w) for w in words)
+    else:
+        real = sum(1 for w in words if _word_looks_real(w))
+        unclear = real < max(2, len(words) // 3)
+    if not unclear:
+        return None
+    return (
+        "Samajh nahi aaya 🙏 Ye shayad galti se type ho gaya hai. "
+        "Aap kya karwana chahte hain, thoda saaf likh dijiye — jaise "
+        "\"kids YouTube channel ke liye video topic chahiye\", "
+        "\"AI news par research karo\" ya \"LangGraph vs CrewAI\". "
+        "Main usi par research karke sources ke saath jawab dunga."
+    )
+
+
 def _model(provider: str) -> str:
-    return os.getenv("LLM_MODEL") or DEFAULT_MODELS[provider]
+    return (
+        os.getenv("LLM_MODEL")
+        or os.getenv(PROVIDER_MODEL_ENV[provider])
+        or DEFAULT_MODELS[provider]
+    )
 
 
 def _detect_provider() -> str:
@@ -164,9 +264,7 @@ def describe_provider() -> tuple[str, str]:
             "AZURE_OPENAI_DEPLOYMENT", "gpt-4o-mini"
         )
     elif provider == "openai":
-        model = os.getenv("LLM_MODEL") or os.getenv(
-            "OPENAI_MODEL", DEFAULT_MODELS["openai"]
-        )
+        model = _model("openai")
     else:
         model = _model(provider)
     return provider, model
@@ -224,6 +322,6 @@ def get_llm(temperature: float = 0.2) -> BaseChatModel:
     from langchain_openai import ChatOpenAI
 
     return ChatOpenAI(
-        model=os.getenv("LLM_MODEL") or os.getenv("OPENAI_MODEL", DEFAULT_MODELS["openai"]),
+        model=_model("openai"),
         temperature=temperature,
     )

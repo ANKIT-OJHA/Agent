@@ -13,7 +13,6 @@ import sys
 from dotenv import load_dotenv
 
 from graph import build_graph
-from llm import small_talk_reply
 
 
 def main() -> int:
@@ -31,12 +30,6 @@ def main() -> int:
     args = parser.parse_args()
     topic = " ".join(args.topic)
 
-    # Greetings are conversation, not research topics.
-    reply = small_talk_reply(topic)
-    if reply:
-        print(reply)
-        return 0
-
     load_dotenv()  # read .env if present
 
     try:
@@ -47,6 +40,8 @@ def main() -> int:
 
     print(f"Researching: {topic}\n")
     final_state: dict = {}
+    # stream() yields each node's update as it finishes, so the user
+    # sees progress instead of staring at a blank terminal.
     for update in graph.stream({"topic": topic, "messages": []}):
         for node, changes in update.items():
             final_state.update(changes)

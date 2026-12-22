@@ -115,9 +115,14 @@ and `cp .env.example .env`.
   google > groq > nvidia > azure > openai. Force one with
   `LLM_PROVIDER=google|groq|nvidia|azure|openai` in `.env`, and
   override the model with `LLM_MODEL=...`.
-  Default models: `gemini-2.5-flash` (Google),
-  `llama-3.3-70b-versatile` (Groq),
-  `meta/llama-3.3-70b-instruct` (NVIDIA), `gpt-4o-mini` (OpenAI/Azure).
+  Default models (checked 2026-12-22): `gemini-3.8-flash` (Google),
+  `openai/gpt-oss-120b` (Groq),
+  `nvidia/nemotron-3.5-lightning-30b-a3b` (NVIDIA),
+  `gpt-6-luna` (OpenAI). Azure uses your own deployment name
+  (`AZURE_OPENAI_DEPLOYMENT`). Override with `LLM_MODEL` or per provider
+  (`GOOGLE_MODEL` / `GROQ_MODEL` / `NVIDIA_MODEL` / `OPENAI_MODEL`).
+  Providers retire model IDs regularly — a `404 model_not_found` means
+  set the matching `*_MODEL` variable to a current model ID.
 - **Search (optional):** `TAVILY_API_KEY` for better results. Without
   it, search uses DuckDuckGo — free, no key needed.
 
@@ -172,3 +177,35 @@ See `agents/README.md` for the agent contract and how to add one.
   environment variables (`LLM_PROVIDER` / `LLM_MODEL`).
 - **Free fallback search:** Tavily when a key exists, DuckDuckGo
   otherwise — the project runs with zero search cost.
+
+## Research agent + harness (2026-12-22)
+
+`research_harness.py` is the research stage of Ankit's pipeline
+(topic -> research -> script -> video -> verifier), built as a full
+harness, not a chatbot:
+
+```
+guardrails (gibberish/injection/empty -> clarify, NO research)
+  -> router (clarify | direct | research)
+  -> planner (sub-questions + English search query)
+  -> platform research (web/news/YouTube/X/Instagram, relevance-filtered)
+  -> analysis + script draft (every claim cited [n])
+  -> verifier (citation validity + discrepancy vs sources)
+  -> credibility (anchored to relevance + source quality, never hit count)
+  -> judge/evals (sanity caps; unparseable judge never passes)
+  -> bounded revision loop (max 2) -> human ask on low confidence
+```
+
+Output is a structured handoff (`schema_version: 1`): sources, claims
+with citations, draft, credibility, verification, judgement, trace,
+and `next_agent_input` for the script/video agents.
+
+Run it (key in `.env`, e.g. `NVIDIA_NIM_API_KEY` + `LLM_PROVIDER=nvidia`):
+
+```powershell
+python research_harness.py "kids YouTube channel ke liye video topic chahiye"
+python tests\test_research_harness.py   # golden tests, mock LLM, no key
+python tests\test_guardrails.py
+```
+
+Full design report: `RESEARCH-HARNESS-REPORT.md`.

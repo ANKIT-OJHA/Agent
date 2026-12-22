@@ -34,7 +34,11 @@ class CredibilityAgent:
         platforms = {s.get("platform", "web") for s in sources}
         citations = len(re.findall(r"\[\d+\]", state.get("draft", "")))
         issues = []
-        if len(sources) < 3: issues.append(f"Only {len(sources)} sources — evidence thin")
+        dropped = state.get("sources_dropped", 0)
+        if not sources: issues.append("No relevant sources — nothing to verify against")
+        elif len(sources) < 3: issues.append(f"Only {len(sources)} relevant sources — evidence thin")
+        if dropped and len(sources) < 3:
+            issues.append(f"{dropped} irrelevant results dropped; relevance is weak")
         if citations == 0 and sources: issues.append("Draft cites no sources")
         raw = ask_llm(self.llm,
             "You check credibility: list factual claims in the draft NOT "
@@ -43,9 +47,14 @@ class CredibilityAgent:
             f"Findings:\n{state.get('findings','')}\n\nDraft:\n{state.get('draft','')}")
         data = parse_json(raw)
         unsupported = as_str_list(data.get("unsupported_claims")) if isinstance(data, dict) else []
-        score = max(0, 10 - 2 * len(issues) - 2 * len(unsupported))
+        # Score is anchored to relevant evidence, never to raw hit count:
+        # 0 sources = 0, 1 = 2, 2 = 4, 3+ starts at 8 before deductions.
+        base = {0: 0, 1: 2, 2: 4}.get(len(sources), 8)
+        score = max(0, min(base, 10 - 2 * len(issues) - 2 * len(unsupported)))
+        if not sources:
+            score = 0
         return {"credibility": {"score": score, "source_count": len(sources),
                                  "platforms": sorted(platforms), "domains": sorted(d for d in domains if d),
-                                 "citations_in_draft": citations,
+                                 "citations_in_draft": citations, "sources_dropped": dropped,
                                  "issues": issues, "unsupported_claims": unsupported},
                 "messages": [HumanMessage(content=f"[credibility] score {score}/10, {len(sources)} sources")]}

@@ -18,13 +18,14 @@ from llm import get_llm
 from tools.search import search_web
 from typing import Annotated, TypedDict
 from langgraph.graph.message import add_messages
+from langchain_core.messages import HumanMessage
 
 class AgentState(TypedDict, total=False):
     topic: str; task_type: str; goal: str; tasks: list; eval_criteria: list
-    sources: list; findings: str; search_query: str; picked_topic: str
+    sources: list; sources_dropped: int; findings: str; search_query: str; picked_topic: str
     topic_why: str; backup_topics: list; draft: str; report: str
     verification: dict; credibility: dict; judgement: dict
-    verdict: str; judge_feedback: str; revision_count: int
+    verdict: str; judge_feedback: str; revision_count: int; needs_user_input: bool
     messages: Annotated[list, add_messages]
 
 def build_personal_graph(llm=None, search_fn=search_web, max_revisions=None):
@@ -40,16 +41,40 @@ def build_personal_graph(llm=None, search_fn=search_web, max_revisions=None):
         if state.get("revision_count", 0) > max_revisions: return END
         return "script_writer"
 
+    def checked(name, fn, required):
+        """Validate each agent handoff: required keys present and sane
+        types, otherwise convert to a safe needs-user-input state
+        instead of letting garbage flow to the next agent."""
+        def node(state):
+            out = fn(state) or {}
+            merged = {**state, **out}
+            problems = [k for k in required if merged.get(k) in (None, "")]
+            if name == "platform_research" and not isinstance(merged.get("sources"), list):
+                problems.append("sources:not-a-list")
+            if name == "credibility":
+                sc = (merged.get("credibility") or {}).get("score")
+                if not isinstance(sc, (int, float)) or not 0 <= sc <= 10:
+                    problems.append("credibility.score:out-of-range")
+            if problems:
+                out = {**out, "needs_user_input": True,
+                       "verdict": out.get("verdict") or "needs_revision",
+                       "messages": out.get("messages", []) + [
+                           HumanMessage(content=f"[handoff-check] {name} output invalid: {problems}")]}
+            return out
+        return node
+
     b = StateGraph(AgentState)
-    b.add_node("orchestrator", orch.orchestrate)
-    b.add_node("platform_research", workers.platform_research)
-    b.add_node("topic_picker", workers.topic_picker)
-    b.add_node("script_writer", workers.script_writer)
-    b.add_node("verifier", verifier.verify)
-    b.add_node("credibility", credibility.check)
-    b.add_node("judge", judge.judge)
+    b.add_node("orchestrator", checked("orchestrator", orch.orchestrate, ["task_type"]))
+    b.add_node("platform_research", checked("platform_research", workers.platform_research, ["findings"]))
+    b.add_node("topic_picker", checked("topic_picker", workers.topic_picker, []))
+    b.add_node("script_writer", checked("script_writer", workers.script_writer, ["draft"]))
+    b.add_node("verifier", checked("verifier", verifier.verify, ["verification"]))
+    b.add_node("credibility", checked("credibility", credibility.check, ["credibility"]))
+    b.add_node("judge", checked("judge", judge.judge, ["judgement","verdict"]))
     b.add_edge(START, "orchestrator")
-    b.add_edge("orchestrator", "platform_research")
+    b.add_conditional_edges("orchestrator",
+        lambda st: END if st.get("task_type") == "clarification" else "platform_research",
+        {"platform_research": "platform_research", END: END})
     b.add_edge("platform_research", "topic_picker")
     b.add_edge("topic_picker", "script_writer")
     b.add_edge("script_writer", "verifier")

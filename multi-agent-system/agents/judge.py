@@ -35,6 +35,15 @@ class JudgeAgent:
         else:
             feedback = str(data.get("feedback", "")) if isinstance(data, dict) else ""
         average = round(sum(s["score"] for s in scores) / len(scores), 1)
+        # Sanity caps: a judge cannot give 10/10 to an unverified or
+        # source-less draft, however good the prose looks.
+        cred = state.get("credibility", {}).get("score", 10)
+        if not state.get("sources"):
+            average = min(average, 2.0)
+        elif cred < 5:
+            average = min(average, float(cred + 2))
+        if not state.get("verification", {}).get("passed", True):
+            average = min(average, 6.0)
         # Hard gates: verifier/credibility failures block a pass.
         hard_fail = (not state.get("verification", {}).get("passed", True)
                      or state.get("credibility", {}).get("score", 10) < 5)
