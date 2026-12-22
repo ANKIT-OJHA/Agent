@@ -1,4 +1,7 @@
-"""Orchestrator Agent — ONLY breaks down the task, assigns workers, writes evals.
+"""Orchestrator Agent — ONLY breaks down a DELEGATED task, assigns
+workers, writes evals. The Supervisor (agents/supervisor.py) is the
+gatekeeper before it: greeting/capability/direct/clarify/injection
+never reach here; only confident research_task delegates.
 
 It never does the work itself. For a personal task like "next video ke
 liye topic research karo" it produces:
@@ -82,6 +85,12 @@ class OrchestratorAgent:
                     "intent_source": c["source"], "verdict": "approved",
                     "needs_user_input": False,
                     "messages": [HumanMessage(content="[intent] direct_question — answered directly")]}
+        return self.plan(state)
+
+    def plan(self, state: dict) -> dict:
+        """Plan a task the supervisor already delegated. No intent
+        classification here — supervisor already judged it."""
+        topic = state["topic"]
         raw = ask_llm(self.llm,
             "You are an orchestrator for a PERSONAL assistant (not coding). "
             "You ONLY break the user's task into worker assignments and write "
@@ -103,8 +112,9 @@ class OrchestratorAgent:
             plan = _fallback(topic); tasks = plan["tasks"]
         criteria = as_str_list(plan.get("eval_criteria"), 6) or _fallback(topic)["eval_criteria"]
         return {
-            "intent": c["intent"], "intent_confidence": c["confidence"],
-            "intent_source": c["source"],
+            "intent": state.get("intent", "research_task"),
+            "intent_confidence": state.get("intent_confidence"),
+            "intent_source": state.get("intent_source", ""),
             "task_type": plan.get("task_type", "general"),
             "goal": str(plan.get("goal", "")),
             "tasks": tasks,

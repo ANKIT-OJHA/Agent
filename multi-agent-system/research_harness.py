@@ -26,10 +26,13 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutTimeout
 from typing import Annotated, TypedDict
 
 from langchain_core.messages import HumanMessage
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
+from langgraph.types import Command, interrupt
 
 from agents._json import as_str_list, parse_json
+from agents.supervisor import SupervisorAgent, merge_clarification
 from llm import ask_llm, classify_intent, get_llm
 from tools.search import search_web
 
@@ -51,7 +54,13 @@ _INJECT = re.compile(r"(ignore (all |previous|your)|system prompt|api key|"
 
 class ResearchState(TypedDict, total=False):
     topic: str
-    route: str                 # clarify | direct | research
+    original_topic: str
+    user_clarification: str
+    clarification_rounds: int
+    route: str                 # handled | ask_user | delegate (legacy: clarify|direct|research in handoff)
+    handled_by: str            # supervisor | workers
+    delegated: bool
+    supervisor_decision: dict
     intent: str                # greeting|capability|clarify|direct_question|research_task|injection
     intent_confidence: float
     intent_source: str         # llm | deterministic | fallback_wordlist
@@ -142,54 +151,47 @@ class ResearchHarness:
             self.llm = get_llm()
         return self.llm
 
-    # 1. guardrails + router -------------------------------------------
+    # 1. supervisor gatekeeper ----------------------------------------
     def guard_and_route(self, state):
-        """LLM intent classifier is the primary router (Ankit's
-        correction: word lists cannot judge how people type).
-        Deterministic code only pre-checks empty/injection inside
-        classify_intent; word lists are offline fallback only."""
+        """Supervisor decides FIRST (Ankit): greeting/capability/
+        direct/injection supervisor khud handle karta hai, delegate
+        nahi karta. Clarify/low-confidence par graph interrupt se
+        rukta hai aur user se poochhta hai. Sirf confident
+        research_task planner/workers ko delegate hota hai."""
         t0, topic = time.time(), (state.get("topic") or "").strip()
         try:
             llm = self._llm()
         except Exception:
-            llm = None  # no provider configured -> offline fallback
-        c = classify_intent(topic, llm=llm)
-        base = {"intent": c["intent"], "intent_confidence": c["confidence"],
-                "intent_source": c["source"]}
-        if c["intent"] in ("greeting", "capability", "clarify", "injection"):
-            reply = c["reply"]
-            return {**base, "route": "clarify", "reply": reply,
-                    "draft": reply, "verdict": "clarification",
-                    "needs_user_input": c["intent"] == "clarify",
-                    "question_for_user": reply if c["intent"] == "clarify" else "",
-                    "sources": [],
-                    "trace": [_trace(state, "intent_router", t0,
-                                     f"{c['intent']} conf={c['confidence']} "
-                                     f"src={c['source']}, no research")],
-                    "messages": [HumanMessage(
-                        content=f"[intent] {c['intent']} ({c['source']})")]}
-        route = "direct" if c["intent"] == "direct_question" else "research"
-        return {**base, "route": route,
-                "trace": [_trace(state, "intent_router", t0,
-                                 f"{c['intent']} conf={c['confidence']} "
-                                 f"src={c['source']} -> {route}")],
+            llm = None  # no provider -> supervisor offline fallback
+        out = SupervisorAgent(llm).decide({**state, "topic": topic})
+        out["trace"] = state.get("trace", []) + [_trace(
+            state, "supervisor", t0,
+            f"{out.get('intent')} conf={out.get('intent_confidence')} "
+            f"src={out.get('intent_source')} -> {out.get('route')}")]
+        return out
+
+    def ask_user(self, state):
+        """interrupt() FIRST, no side effects before it (node re-runs
+        on resume). Checkpoint/thread par graph rukta hai."""
+        answer = interrupt({
+            "type": "clarification",
+            "question": state.get("question_for_user") or
+                        "Thoda saaf likh dijiye — aap kya karwana chahte hain?",
+            "intent": state.get("intent", ""),
+            "confidence": state.get("intent_confidence"),
+            "original_topic": state.get("original_topic", state.get("topic", "")),
+        })
+        topic = merge_clarification(state.get("topic", ""), answer)
+        return {"topic": topic, "user_clarification": str(answer or ""),
+                "clarification_rounds": state.get("clarification_rounds", 0) + 1,
+                "needs_user_input": False, "question_for_user": "",
                 "messages": [HumanMessage(
-                    content=f"[intent] {c['intent']} -> {route}")]}
+                    content=f"[ask_user] user clarified -> {topic[:120]}")]}
 
     def direct_answer(self, state):
-        t0 = time.time()
-        try:
-            ans = ask_llm(self._llm(),
-                          "Answer briefly and truthfully in the user's "
-                          "language. If unsure or it needs current facts, "
-                          "say so plainly instead of guessing.",
-                          state["topic"])
-        except Exception as exc:  # provider down -> clean error, no crash
-            ans = f"Abhi jawab nahi ban paya ({type(exc).__name__}). Thodi der baad try kijiye."
-        return {"reply": ans, "draft": ans, "verdict": "approved",
-                "sources": [], "needs_user_input": False,
-                "trace": state.get("trace", []) + [_trace(state, "direct", t0, "answered")],
-                "messages": [HumanMessage(content="[direct] answered")]}
+        """Kept for compatibility; supervisor now handles direct
+        questions itself before any delegation."""
+        return self.guard_and_route(state)
 
     # 2. planner ---------------------------------------------------------
     def planner(self, state):
@@ -433,10 +435,10 @@ class ResearchHarness:
                 "messages": [HumanMessage(content=f"[judge] {verdict} {average}/10")]}
 
     # graph ---------------------------------------------------------------
-    def build(self):
+    def build(self, checkpointer=None):
         b = StateGraph(ResearchState)
-        for name, fn in [("guard", self.guard_and_route),
-                         ("direct", self.direct_answer),
+        for name, fn in [("supervisor", self.guard_and_route),
+                         ("ask_user", self.ask_user),
                          ("planner", self.planner),
                          ("research", self.research),
                          ("analyze", self.analyze),
@@ -444,11 +446,12 @@ class ResearchHarness:
                          ("credibility", self.credibility),
                          ("judge", self.judge)]:
             b.add_node(name, fn)
-        b.add_edge(START, "guard")
-        b.add_conditional_edges("guard",
-            lambda st: {"clarify": END, "direct": "direct"}.get(st.get("route"), "planner"),
-            {"planner": "planner", "direct": "direct", END: END})
-        b.add_edge("direct", END)
+        b.add_edge(START, "supervisor")
+        b.add_conditional_edges("supervisor",
+            lambda st: {"delegate": "planner",
+                        "ask_user": "ask_user"}.get(st.get("route"), END),
+            {"planner": "planner", "ask_user": "ask_user", END: END})
+        b.add_edge("ask_user", "supervisor")
         b.add_edge("planner", "research")
         b.add_edge("research", "analyze")
         b.add_edge("analyze", "verify")
@@ -459,14 +462,51 @@ class ResearchHarness:
                        and st.get("revision_count", 0) <= self.max_revisions
                        and st.get("sources") else END,
             {"analyze": "analyze", END: END})
-        return b.compile()
+        return b.compile(checkpointer=checkpointer or InMemorySaver())
 
-    def run(self, topic: str) -> dict:
-        state = self.build().invoke(
-            {"topic": topic, "messages": [], "revision_count": 0, "trace": []},
-            config={"recursion_limit": 60})
-        return handoff(state)
+    def _graph(self):
+        if getattr(self, "_compiled", None) is None:
+            self._compiled = self.build()
+        return self._compiled
 
+    def _finish(self, state, thread_id):
+        state = dict(state or {})
+        interrupts = state.pop("__interrupt__", None)
+        if interrupts:
+            payload = interrupts[0].value
+            if not isinstance(payload, dict):
+                payload = {"question": str(payload)}
+            q = payload.get("question", "")
+            state.update({"route": "ask_user", "handled_by": "supervisor",
+                          "delegated": False, "verdict": "clarification",
+                          "needs_user_input": True, "question_for_user": q,
+                          "draft": q, "reply": q,
+                          "sources": state.get("sources") or []})
+            out = handoff(state)
+            out.update({"interrupted": True, "interrupt": payload,
+                        "thread_id": thread_id})
+            return out
+        out = handoff(state)
+        out.update({"interrupted": False, "thread_id": thread_id})
+        return out
+
+    def run(self, topic: str, thread_id: str | None = None) -> dict:
+        import uuid
+        thread_id = thread_id or uuid.uuid4().hex
+        state = self._graph().invoke(
+            {"topic": topic, "original_topic": topic, "messages": [],
+             "revision_count": 0, "clarification_rounds": 0, "trace": []},
+            config={"configurable": {"thread_id": thread_id},
+                    "recursion_limit": 60})
+        return self._finish(state, thread_id)
+
+    def resume(self, thread_id: str, answer: str) -> dict:
+        """Resume paused graph: same harness/checkpointer + thread."""
+        state = self._graph().invoke(
+            Command(resume=answer),
+            config={"configurable": {"thread_id": thread_id},
+                    "recursion_limit": 60})
+        return self._finish(state, thread_id)
 
 def handoff(state: dict) -> dict:
     """Structured handoff for script/video/verifier agents (schema v1)."""
@@ -474,6 +514,8 @@ def handoff(state: dict) -> dict:
         "schema_version": SCHEMA_VERSION,
         "topic": state.get("topic", ""),
         "route": state.get("route", ""),
+        "handled_by": state.get("handled_by", ""),
+        "delegated": bool(state.get("delegated")),
         "intent": state.get("intent", ""),
         "intent_confidence": state.get("intent_confidence"),
         "intent_source": state.get("intent_source", ""),
@@ -520,5 +562,9 @@ if __name__ == "__main__":
     from dotenv import load_dotenv
     load_dotenv()
     topic = " ".join(sys.argv[1:]) or "AI news research karo"
-    result = run_research(topic)
+    harness = ResearchHarness()
+    result = harness.run(topic)
+    while result.get("interrupted"):
+        print(result["question_for_user"])
+        result = harness.resume(result["thread_id"], input("> "))
     print(json.dumps(result, indent=2, ensure_ascii=False))

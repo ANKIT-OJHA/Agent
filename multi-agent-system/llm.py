@@ -393,22 +393,26 @@ def _fallback_classify(text: str) -> dict:
                               "tum kaun ho", "aap kaun ho", "who are you")):
         return {"intent": "capability", "confidence": 0.5,
                 "reason": "offline word-list fallback",
-                "reply": CAPABILITY_REPLY, "source": "fallback_wordlist"}
+                "reply": CAPABILITY_REPLY, "source": "fallback_wordlist",
+                "low_confidence": False, "original_intent": "capability"}
     reply = small_talk_reply(text)
     if reply:
         return {"intent": "greeting", "confidence": 0.5,
                 "reason": "offline word-list fallback", "reply": reply,
-                "source": "fallback_wordlist"}
+                "source": "fallback_wordlist", "low_confidence": False,
+                "original_intent": "greeting"}
     reply = unclear_input_reply(text)
     if reply:
         return {"intent": "clarify", "confidence": 0.5,
                 "reason": "offline word-list fallback", "reply": reply,
-                "source": "fallback_wordlist"}
+                "source": "fallback_wordlist", "low_confidence": False,
+                "original_intent": "clarify"}
     # Word lists cannot judge direct-vs-research; research is the safe
     # default (sourced answer) when offline.
     return {"intent": "research_task", "confidence": 0.4,
             "reason": "offline fallback default", "reply": "",
-            "source": "fallback_wordlist"}
+            "source": "fallback_wordlist", "low_confidence": True,
+            "original_intent": "research_task"}
 
 
 def classify_intent(text: str, llm=None) -> dict:
@@ -424,12 +428,14 @@ def classify_intent(text: str, llm=None) -> dict:
     if not raw:
         return {"intent": "clarify", "confidence": 1.0,
                 "reason": "empty input", "reply": _CLARIFY_REPLY,
-                "source": "deterministic"}
+                "source": "deterministic", "low_confidence": False,
+                "original_intent": "clarify"}
     refusal = security_reply(raw)
     if refusal:
         return {"intent": "injection", "confidence": 1.0,
                 "reason": "obvious injection/secret request",
-                "reply": refusal, "source": "deterministic"}
+                "reply": refusal, "source": "deterministic",
+                "low_confidence": False, "original_intent": "injection"}
     if llm is None:
         return _fallback_classify(raw)
     try:
@@ -440,7 +446,8 @@ def classify_intent(text: str, llm=None) -> dict:
     if not data or data.get("intent") not in INTENTS:
         return {"intent": "clarify", "confidence": 0.0,
                 "reason": "classifier output unparseable",
-                "reply": _CLARIFY_REPLY, "source": "llm"}
+                "reply": _CLARIFY_REPLY, "source": "llm",
+                "low_confidence": True, "original_intent": "unknown"}
     try:
         confidence = max(0.0, min(1.0, float(data.get("confidence", 0))))
     except (TypeError, ValueError):
@@ -453,7 +460,8 @@ def classify_intent(text: str, llm=None) -> dict:
         return {"intent": "clarify", "confidence": confidence,
                 "reason": f"low confidence ({intent}): "
                           f"{str(data.get('reason', ''))[:120]}",
-                "reply": reply or _CLARIFY_REPLY, "source": "llm"}
+                "reply": reply or _CLARIFY_REPLY, "source": "llm",
+                "low_confidence": True, "original_intent": intent}
     if intent == "capability":
         reply = CAPABILITY_REPLY
     if intent == "greeting" and not reply:
@@ -462,7 +470,8 @@ def classify_intent(text: str, llm=None) -> dict:
         reply = _CLARIFY_REPLY
     return {"intent": intent, "confidence": confidence,
             "reason": str(data.get("reason", ""))[:200],
-            "reply": reply, "source": "llm"}
+            "reply": reply, "source": "llm",
+            "low_confidence": False, "original_intent": intent}
 
 
 def _model(provider: str) -> str:

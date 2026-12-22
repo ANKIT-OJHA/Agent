@@ -114,7 +114,7 @@ check karega: video mein jo bola gaya, woh claim list mein hai ya nahi.
 | Routing | LangGraph conditional edges; simple kaam single agent | clarify/direct/research router — "hjghg" wali galti yahi rukti hai |
 | Verification | Anthropic alag CitationAgent har claim source se map karta hai | Claims list + citation validity (code) + discrepancy (LLM) |
 | Evals | Code checks pehle, LLM-judge calibrate karke, golden dataset | Credibility/judge caps code mein; golden tests har change par |
-| Human-in-loop | LangGraph interrupt(), approve/reject/edit | Low confidence par needs_user_input + sawaal (Streamlit resume baad mein) |
+| Human-in-loop | LangGraph interrupt(), approve/reject/edit | Low confidence par interrupt() pause + Command(resume) — neeche section |
 | Tools | Schema, timeout, output cap, guarded pipeline (DeepSeek) | Search timeout+retry, snippet cap, untrusted-data strip |
 | State | Typed state + checkpoint | ResearchState TypedDict, har node sirf apna hissa likhta hai |
 | Observability | OpenAI tracing default on | Trace list har run mein + optional JSONL log |
@@ -192,7 +192,7 @@ Code se: `from research_harness import run_research; out = run_research(topic)`
   site:instagram.com aksar khaali aate hain (fallback query hai).
 - Credibility formula heuristic hai, calibrated nahi — asli runs dekh
   kar weights tune karne honge.
-- Human-in-loop abhi "sawaal wapas" hai, graph resume (interrupt) nahi.
+- Human-in-loop interrupt/resume lag gaya (neeche); checkpointer abhi InMemorySaver hai — restart par paused thread kho jayega, production mein SQLite/Postgres saver lagao.
 
 
 ## Harness internals — best systems andar se kaise verify/filter karte hain
@@ -253,3 +253,41 @@ filter hota hai, verification kaise hoti hai.)
    research pipeline (7+ calls + searches) bachti hai. Free-tier
    model par ye sasta padta hai; paid model par classifier ke liye
    chhota/fast model alag se lagana behtar hoga (abhi same model).
+
+
+## Supervisor gatekeeper + interrupt + saaf UI (2026-12-22, Ankit)
+Ankit ki direction: "supervisor agent ko lage ki ye aage bhejne ke
+liye nahi hai to nahi bhejna — wahi supervisor handle kare."
+
+- `agents/supervisor.py` — pehla node, gatekeeper. LLM intent
+  judgement (`classify_intent`, structured JSON + confidence):
+  - greeting/capability/direct_question/injection -> supervisor
+    KHUD handle karta hai, `delegated=False`, koi worker/search/
+    script/judge nahi chalta.
+  - clarify / low-confidence / weird -> delegate NAHI, guess NAHI.
+    `ask_user` node LangGraph `interrupt()` se graph ko
+    checkpoint/thread par rokta hai, user se poochhta hai;
+    `Command(resume=answer)` wahi se resume, supervisor clarified
+    topic dobara judge karta hai. Max 2 clarification rounds, phir
+    supervisor khud band karta hai.
+  - Sirf `research_task` confidence >= 0.55 par delegate hota hai
+    (orchestrator plan -> workers -> verifier/credibility/judge).
+    Orchestrator ab classify nahi karta, sirf delegated task plan
+    karta hai (`OrchestratorAgent.plan`).
+- Dono pipeline ek jaise: `personal_graph.PersonalAgent`
+  (run/resume, thread_id) aur `research_harness.ResearchHarness`
+  (run/resume). Checkpointer default InMemorySaver; durable saver
+  pass kar sakte ho. interrupt node mein interrupt() sabse pehle —
+  resume par node shuru se chalta hai, isliye usse pehle side-effect
+  nahi (LangGraph recipe, harness-deep-code-analysis.md).
+- UI (`app.py` + `ui_format.py`): Ankit ki shikayat — 'hello' par
+  "Report taiyaar hai, orchestrator ne kaam baanta, script writer
+  draft" kyun dikhe? Ab greeting/capability/direct/clarify =
+  sirf clean chat reply, koi report/steps/scores/sources nahi.
+  Research par pehle saaf final answer, sources uske baad, internal
+  steps/scores sirf collapsed "Details" expander mein. Interrupt
+  par agla chat message usi thread par resume hota hai.
+- Tests: `tests/test_supervisor.py` (supervisor handled = zero
+  worker calls/search, injection deterministic block, research
+  delegates, low-confidence interrupt+resume dono pipeline) aur
+  `tests/test_ui_format.py` (hello clean, research details alag).
