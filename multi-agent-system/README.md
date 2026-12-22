@@ -185,8 +185,14 @@ See `agents/README.md` for the agent contract and how to add one.
 harness, not a chatbot:
 
 ```
-guardrails (gibberish/injection/empty -> clarify, NO research)
-  -> router (clarify | direct | research)
+LLM intent router (classify_intent: greeting | capability | clarify |
+  direct_question | research_task | injection; structured JSON +
+  confidence, low confidence -> clarify/ask. Intent LLM judge karta
+  hai, word list nahi — user kuch bhi type kar sakta hai. Deterministic
+  code sirf empty + obvious injection pre-check; word lists sirf
+  OFFLINE fallback jab LLM na ho. Capability sawaal ka canned truthful
+  jawab, research bilkul nahi.)
+  -> route (clarify | direct | research)
   -> planner (sub-questions + English search query)
   -> platform research (web/news/YouTube/X/Instagram, relevance-filtered)
   -> analysis + script draft (every claim cited [n])
@@ -206,6 +212,7 @@ Run it (key in `.env`, e.g. `NVIDIA_NIM_API_KEY` + `LLM_PROVIDER=nvidia`):
 python research_harness.py "kids YouTube channel ke liye video topic chahiye"
 python tests\test_research_harness.py   # golden tests, mock LLM, no key
 python tests\test_guardrails.py
+python tests\test_router.py   # LLM intent router + capability
 ```
 
 Full design report: `RESEARCH-HARNESS-REPORT.md`.

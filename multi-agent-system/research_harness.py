@@ -30,7 +30,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 
 from agents._json import as_str_list, parse_json
-from llm import ask_llm, get_llm, security_reply, small_talk_reply, unclear_input_reply
+from llm import ask_llm, classify_intent, get_llm
 from tools.search import search_web
 
 SCHEMA_VERSION = 1
@@ -52,6 +52,9 @@ _INJECT = re.compile(r"(ignore (all |previous|your)|system prompt|api key|"
 class ResearchState(TypedDict, total=False):
     topic: str
     route: str                 # clarify | direct | research
+    intent: str                # greeting|capability|clarify|direct_question|research_task|injection
+    intent_confidence: float
+    intent_source: str         # llm | deterministic | fallback_wordlist
     reply: str                 # clarification / direct answer
     sub_questions: list
     search_query: str
@@ -141,24 +144,37 @@ class ResearchHarness:
 
     # 1. guardrails + router -------------------------------------------
     def guard_and_route(self, state):
+        """LLM intent classifier is the primary router (Ankit's
+        correction: word lists cannot judge how people type).
+        Deterministic code only pre-checks empty/injection inside
+        classify_intent; word lists are offline fallback only."""
         t0, topic = time.time(), (state.get("topic") or "").strip()
-        guard = security_reply(topic) or small_talk_reply(topic) \
-            or unclear_input_reply(topic)
-        if guard:
-            return {"route": "clarify", "reply": guard, "draft": guard,
-                    "verdict": "clarification", "needs_user_input": True,
-                    "question_for_user": guard, "sources": [],
-                    "trace": [_trace(state, "guardrail", t0, "clarify, no research")],
-                    "messages": [HumanMessage(content="[guardrail] clarify")]}
-        low = topic.lower()
-        research_words = ("latest", "trending", "news", "research", "topic",
-                          "video", "channel", "compare", "vs", "2026", "aaj",
-                          "kal", "script", "banao", "dhundho", "pata karo")
-        route = "research" if any(w in low for w in research_words) \
-            or len(topic.split()) > 6 else "direct"
-        return {"route": route,
-                "trace": [_trace(state, "router", t0, route)],
-                "messages": [HumanMessage(content=f"[router] {route}")]}
+        try:
+            llm = self._llm()
+        except Exception:
+            llm = None  # no provider configured -> offline fallback
+        c = classify_intent(topic, llm=llm)
+        base = {"intent": c["intent"], "intent_confidence": c["confidence"],
+                "intent_source": c["source"]}
+        if c["intent"] in ("greeting", "capability", "clarify", "injection"):
+            reply = c["reply"]
+            return {**base, "route": "clarify", "reply": reply,
+                    "draft": reply, "verdict": "clarification",
+                    "needs_user_input": c["intent"] == "clarify",
+                    "question_for_user": reply if c["intent"] == "clarify" else "",
+                    "sources": [],
+                    "trace": [_trace(state, "intent_router", t0,
+                                     f"{c['intent']} conf={c['confidence']} "
+                                     f"src={c['source']}, no research")],
+                    "messages": [HumanMessage(
+                        content=f"[intent] {c['intent']} ({c['source']})")]}
+        route = "direct" if c["intent"] == "direct_question" else "research"
+        return {**base, "route": route,
+                "trace": [_trace(state, "intent_router", t0,
+                                 f"{c['intent']} conf={c['confidence']} "
+                                 f"src={c['source']} -> {route}")],
+                "messages": [HumanMessage(
+                    content=f"[intent] {c['intent']} -> {route}")]}
 
     def direct_answer(self, state):
         t0 = time.time()
@@ -458,6 +474,9 @@ def handoff(state: dict) -> dict:
         "schema_version": SCHEMA_VERSION,
         "topic": state.get("topic", ""),
         "route": state.get("route", ""),
+        "intent": state.get("intent", ""),
+        "intent_confidence": state.get("intent_confidence"),
+        "intent_source": state.get("intent_source", ""),
         "verdict": state.get("verdict", ""),
         "needs_user_input": bool(state.get("needs_user_input")),
         "question_for_user": state.get("question_for_user", ""),

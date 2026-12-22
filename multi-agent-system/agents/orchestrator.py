@@ -10,7 +10,7 @@ never dies on bad JSON.
 """
 from __future__ import annotations
 from langchain_core.messages import HumanMessage
-from llm import ask_llm, unclear_input_reply, small_talk_reply, security_reply
+from llm import ask_llm, classify_intent
 from agents._json import parse_json, as_str_list
 
 VIDEO_WORDS = ("video", "youtube", "reel", "shorts", "channel", "script", "topic")
@@ -54,14 +54,34 @@ class OrchestratorAgent:
 
     def orchestrate(self, state: dict) -> dict:
         topic = state["topic"]
-        # Guard FIRST: gibberish/greeting never becomes research tasks.
-        guard = security_reply(topic) or small_talk_reply(topic) or unclear_input_reply(topic)
-        if guard:
-            return {"task_type": "clarification", "goal": "Ask for a clear task",
-                    "tasks": [], "eval_criteria": [], "draft": guard,
-                    "report": guard, "sources": [], "findings": "",
-                    "verdict": "clarification", "needs_user_input": True,
-                    "messages": [HumanMessage(content="[orchestrator] unclear/greeting input — clarification, no research")]}
+        # LLM intent classifier FIRST: greeting/capability/gibberish/
+        # injection never become research tasks. Word lists are only
+        # the offline fallback inside classify_intent.
+        c = classify_intent(topic, llm=self.llm)
+        if c["intent"] in ("greeting", "capability", "clarify", "injection"):
+            return {"task_type": "clarification", "goal": "Reply / ask for a clear task",
+                    "tasks": [], "eval_criteria": [], "draft": c["reply"],
+                    "report": c["reply"], "sources": [], "findings": "",
+                    "intent": c["intent"], "intent_confidence": c["confidence"],
+                    "intent_source": c["source"],
+                    "verdict": "clarification",
+                    "needs_user_input": c["intent"] == "clarify",
+                    "messages": [HumanMessage(content=f"[intent] {c['intent']} ({c['source']}) — no research")]}
+        if c["intent"] == "direct_question":
+            try:
+                ans = ask_llm(self.llm,
+                    "Answer briefly and truthfully in the user's language. "
+                    "If unsure or it needs current facts, say so plainly.",
+                    topic)
+            except Exception as exc:
+                ans = f"Abhi jawab nahi ban paya ({type(exc).__name__})."
+            return {"task_type": "direct_answer", "goal": "Direct answer",
+                    "tasks": [], "eval_criteria": [], "draft": ans,
+                    "report": ans, "sources": [], "findings": "",
+                    "intent": c["intent"], "intent_confidence": c["confidence"],
+                    "intent_source": c["source"], "verdict": "approved",
+                    "needs_user_input": False,
+                    "messages": [HumanMessage(content="[intent] direct_question — answered directly")]}
         raw = ask_llm(self.llm,
             "You are an orchestrator for a PERSONAL assistant (not coding). "
             "You ONLY break the user's task into worker assignments and write "
@@ -83,6 +103,8 @@ class OrchestratorAgent:
             plan = _fallback(topic); tasks = plan["tasks"]
         criteria = as_str_list(plan.get("eval_criteria"), 6) or _fallback(topic)["eval_criteria"]
         return {
+            "intent": c["intent"], "intent_confidence": c["confidence"],
+            "intent_source": c["source"],
             "task_type": plan.get("task_type", "general"),
             "goal": str(plan.get("goal", "")),
             "tasks": tasks,

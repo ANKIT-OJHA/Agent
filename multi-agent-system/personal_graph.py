@@ -26,6 +26,7 @@ class AgentState(TypedDict, total=False):
     topic_why: str; backup_topics: list; draft: str; report: str
     verification: dict; credibility: dict; judgement: dict
     verdict: str; judge_feedback: str; revision_count: int; needs_user_input: bool
+    intent: str; intent_confidence: float; intent_source: str
     messages: Annotated[list, add_messages]
 
 def build_personal_graph(llm=None, search_fn=search_web, max_revisions=None):
@@ -73,7 +74,7 @@ def build_personal_graph(llm=None, search_fn=search_web, max_revisions=None):
     b.add_node("judge", checked("judge", judge.judge, ["judgement","verdict"]))
     b.add_edge(START, "orchestrator")
     b.add_conditional_edges("orchestrator",
-        lambda st: END if st.get("task_type") == "clarification" else "platform_research",
+        lambda st: END if st.get("task_type") in ("clarification", "direct_answer") else "platform_research",
         {"platform_research": "platform_research", END: END})
     b.add_edge("platform_research", "topic_picker")
     b.add_edge("topic_picker", "script_writer")

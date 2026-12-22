@@ -16,6 +16,17 @@ class MockLLM:
     """Deterministic fake: answers by agent role in the system prompt."""
     def invoke(self, messages):
         system, user = messages[0].content, messages[1].content
+        if "intent classifier" in system:
+            low = user.lower()
+            if "capability" in low or "kya kar sakte" in low:
+                return Resp('{"intent":"capability","confidence":0.95,"reason":"asks capability","reply":""}')
+            if any(w in low for w in ("helllo","kya hal","kaise ho","namaste","salaam","hi","heyyy","hiiii")) and "topic" not in low and "rag" not in low:
+                return Resp('{"intent":"greeting","confidence":0.95,"reason":"greeting","reply":"Namaste! Main theek hoon, aap kaise hain?"}')
+            if low.strip() in ("hjghg","asdfgh","x"):
+                return Resp('{"intent":"clarify","confidence":0.9,"reason":"gibberish","reply":"Samajh nahi aaya, saaf likh dijiye."}')
+            if "rag kya hai" in low:
+                return Resp('{"intent":"direct_question","confidence":0.9,"reason":"general knowledge","reply":""}')
+            return Resp('{"intent":"research_task","confidence":0.92,"reason":"needs research","reply":""}')
         if "orchestrator" in system:
             return Resp('{"task_type":"video_topic","goal":"pick topic",'
                         '"tasks":[{"worker":"platform_research","instruction":"search"},'
@@ -83,14 +94,17 @@ def test_hinglish_greetings():
     # 2026-12-22: 'kya hal chal hia' ran research, scored 8/10 + 10/10.
     for t in ["kya hal chal hia", "kya haal hai", "kaise ho", "kese ho",
               "namaste", "salam", "salaam bhai", "namaste ji",
-              "hi kaise ho", "hello", "helo", "good morning"]:
+              "hi kaise ho", "hello", "helo", "good morning",
+              # Stretched letters: 'helllo ji' ran research, critic 0/10.
+              "helllo ji", "hiiii", "heyyy", "namasteee", "hellooo"]:
         reply = small_talk_reply(t)
         assert reply and "kaise hain" in reply, t
     # Greeting + real task is a task, not small talk.
     for t in ["namaste, kids channel ke liye video topic chahiye",
               "kaise ho, RAG kya hai?",
               "hello world program python mein kaise banaye",
-              "kya haal hai india mein unemployment ka"]:
+              "kya haal hai india mein unemployment ka",
+              "helllo ji, kids channel ke liye video topic chahiye"]:
         assert small_talk_reply(t) is None, t
 
 def test_groq_default_model():
@@ -115,7 +129,7 @@ def test_greeting_no_research():
     assert out["task_type"] == "clarification" and not out.get("sources")
 
 def test_hinglish_greeting_no_research_no_scores():
-    for t in ["kya hal chal hia", "kaise ho", "namaste"]:
+    for t in ["kya hal chal hia", "kaise ho", "namaste", "helllo ji"]:
         out = run_personal_task(t, llm=MockLLM(), search_fn=fake_search_mixed)
         assert out["task_type"] == "clarification", t
         assert not out.get("sources"), t

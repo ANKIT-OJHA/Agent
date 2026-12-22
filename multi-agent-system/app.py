@@ -22,7 +22,7 @@ from dotenv import load_dotenv
 load_dotenv()  # read .env if present, before llm.py checks env vars
 
 from personal_graph import build_personal_graph as build_graph  # noqa: E402
-from llm import describe_provider, small_talk_reply, unclear_input_reply, security_reply  # noqa: E402
+from llm import classify_intent, describe_provider  # noqa: E402
 
 st.set_page_config(
     page_title="Multi-Agent Research Assistant",
@@ -184,12 +184,13 @@ if prompt:
         st.markdown(prompt)
 
     with st.chat_message("assistant"):
-        greeting = security_reply(prompt) or small_talk_reply(prompt) or unclear_input_reply(prompt)
-        if greeting:
-            # "HI" etc. is conversation, not a research topic.
-            st.markdown(greeting)
+        offline = classify_intent(prompt, llm=None) if provider is None else None
+        if offline and offline["intent"] in ("greeting", "capability", "clarify", "injection"):
+            # No key configured: offline fallback still answers
+            # greeting/capability instead of demanding a key first.
+            st.markdown(offline["reply"])
             st.session_state.messages.append(
-                {"role": "assistant", "content": greeting}
+                {"role": "assistant", "content": offline["reply"]}
             )
         elif provider is None:
             reply = (

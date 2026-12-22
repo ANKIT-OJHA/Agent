@@ -20,12 +20,24 @@ Ye harness teeno ko code-level par rokta hai, prompt-level par nahi.
 ```
 topic (string)
   |
-[1] GUARDRAIL  security_reply / small_talk_reply / unclear_input_reply
-  |            gibberish, greeting, injection, empty -> clarify, END.
-  |            Research bilkul nahi chalta, sources = [].
-[2] ROUTER     clarify | direct | research
-  |            "RAG kya hai?" -> direct (sasta, single agent).
-  |            latest/trending/video/topic/compare -> research.
+[1] INTENT     classify_intent() — LLM intent classifier (primary
+  |  ROUTER      router). Categories: greeting | capability | clarify
+  |            | direct_question | research_task | injection.
+  |            Structured JSON {intent, confidence, reason, reply};
+  |            confidence < 0.55 ya JSON kharab -> clarify (user se
+  |            poochho, guess karke research nahi).
+  |            Ankit ki correction: intent LLM judge karega, word
+  |            list nahi — "helllo ji", "kya hal chal hia" koi list
+  |            cover nahi kar sakti. Deterministic code sirf empty +
+  |            obvious injection/secret pre-check (safety model call
+  |            par depend nahi). Word lists = OFFLINE fallback only,
+  |            source="fallback_wordlist" label ke saath.
+  |            "hi, what's your capability" / "tum kya kar sakte ho"
+  |            -> capability: canned truthful jawab (LLM ki invented
+  |            abilities nahi), research bilkul nahi.
+[2] ROUTE      greeting/capability/clarify/injection -> reply, END.
+  |            direct_question -> direct (sasta, single agent).
+  |            research_task -> planner. Greeting+task = task.
 [3] PLANNER    LLM -> {search_query (English, subject only),
   |            sub_questions[3-5]}. JSON kharab ho to deterministic
   |            fallback templates. Planner kabhi crash nahi karta.
@@ -181,3 +193,63 @@ Code se: `from research_harness import run_research; out = run_research(topic)`
 - Credibility formula heuristic hai, calibrated nahi — asli runs dekh
   kar weights tune karne honge.
 - Human-in-loop abhi "sawaal wapas" hai, graph resume (interrupt) nahi.
+
+
+## Harness internals — best systems andar se kaise verify/filter karte hain
+(Ankit ka sawaal: sirf components nahi, internals — small talk kaise
+filter hota hai, verification kaise hoti hai.)
+
+- **OpenAI Agents SDK**: guardrail ek chhota function/classifier agent
+  hai jo main agent ke aas-paas chalta hai; verdict =
+  `GuardrailFunctionOutput{tripwire_triggered}`. Input guardrail
+  pehle agent par, output guardrail final agent par, tool guardrail
+  har tool call par. Blocking mode (`run_in_parallel=False`) mein
+  guardrail pehle complete hota hai — tripwire par mehenga model
+  start hi nahi hota; parallel mode latency bachata hai lekin tokens
+  kharch ho sakte hain. Handoff = model ka tool call jo active agent
+  badal deta hai (triage agent intent dekh kar specialist ko bhejta
+  hai — routing bhi LLM judgement hai, word list nahi).
+  Source: https://openai.github.io/openai-agents-python/guardrails/
+- **Anthropic research system**: lead agent query ko classify karke
+  (depth-first / breadth-first / straightforward) subagent fan-out
+  size decide karta hai — simple query par 1 subagent, complex par
+  zyada (bounded). Har subagent ko objective + output format +
+  boundaries milti hain, apna context, facts-only report. End mein
+  alag CitationAgent har claim ko source se map karta hai (text
+  badalta nahi, sirf citations jodta hai). Evals: LLM judge factual
+  accuracy, citation accuracy, completeness, source quality score
+  karta hai; shuruaat ~20 golden queries se.
+  Sources: https://www.zenml.io/llmops-database/building-production-multi-agent-research-systems-with-claude
+  aur https://jc-aiwiki.pages.dev/claude-ai/anthropic-cookbook-research-agent-prompts
+- **LangGraph**: routing conditional edges se hoti hai — router node
+  (LLM structured output, validated enum state mein likhta hai) aur
+  edge sirf woh enum padh kar next node chunta hai. Router kaam nahi
+  karta, sirf decide karta hai; branching state mein dikhti hai,
+  trace/debug asaan. LLM-based routing flexible hai lekin ek extra
+  call ki latency/cost leti hai.
+  Sources: https://psssnikhil.github.io/ai-engineering-hub/build/module-12-multi-agent-systems/lessons/05-supervisor-and-router-patterns/
+  aur https://www.krishnaik.in/ai-tutorials/generative-and-agentic-ai/multi-agent-systems
+- **DeepSeek Harness** (local test, 2026-12-22): sab plugin hai —
+  model adapter, tools, session, sandbox, scheduler; tool call ke
+  aas-paas guard pipeline plugin se judti hai. Lekin preview hai,
+  SAFETY.md khud kehta hai security audit nahi hua — design seekha,
+  code adopt nahi kiya. Report: workspace/research/deepseek-harness-test.md
+
+### Lessons jo yahan apply kiye
+1. Small talk/intent filter = LLM classifier (OpenAI triage/handoff +
+   LangGraph structured-enum router jaisa), word list sirf offline
+   fallback. Classifier blocking hai (research se pehle), OpenAI ke
+   blocking guardrail mode ki tarah — greeting par research ke tokens
+   kharch hi nahi hote.
+2. Capability sawaal alag intent, canned truthful jawab — model apni
+   abilities invent nahi kar sakta.
+3. Verification alag agent (Anthropic CitationAgent pattern): hamara
+   verifier claims ko citations se map + discrepancy check karta hai,
+   judge sanity caps ke saath; unparseable judge kabhi pass nahi.
+4. Fan-out bounded: planner sub-questions capped, sources best 12,
+   revision loop max 2 — Anthropic ki bounded-budget discipline.
+5. Cost sach: intent classifier = har message par 1 extra chhoti LLM
+   call (latency + tokens). Badle mein greeting/gibberish par poori
+   research pipeline (7+ calls + searches) bachti hai. Free-tier
+   model par ye sasta padta hai; paid model par classifier ke liye
+   chhota/fast model alag se lagana behtar hoga (abhi same model).
